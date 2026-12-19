@@ -1,7 +1,4 @@
-﻿requests
-beautifulsoup4
-pandas
-lxml
-matplotlib
-notebook
-ipykernel
+httpx>=0.27
+beautifulsoup4>=4.12
+lxml>=5.0
+PyYAML>=6.0

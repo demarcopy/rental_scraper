@@ -1,0 +1,36 @@
+database_path: data/rentals.db
+
+http:
+  max_concurrency_per_domain: 4
+  min_delay_seconds: 0.4
+  jitter_seconds: 0.3
+  timeout_seconds: 30
+  max_retries: 3
+  retry_backoff_seconds: 2.0
+
+incremental:
+  detail_refresh_days: 7
+
+searches:
+  # Los conectores reales se habilitan a partir de los Steps 2, 3 y 4.
+  - name: montevideo_1dorm_infocasas
+    vertical: permanent
+    source: infocasas
+    enabled: false
+    params:
+      country: uy
+      city: montevideo
+      operation: alquiler
+      bedrooms: 1
+      base_url: https://www.infocasas.com.uy/alquiler/inmuebles/1-dormitorio
+
+  - name: punta_del_este_enero_vacacional
+    vertical: vacation
+    source: airbnb
+    enabled: false
+    params:
+      country: uy
+      city: punta-del-este
+      check_in: "2027-01-10"
+      check_out: "2027-01-17"
+      guests: 2
