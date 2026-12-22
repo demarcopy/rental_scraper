@@ -5,17 +5,13 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 
 from rentals.core.http import AsyncHttpClient
-from rentals.core.models import ListingRecord, ListingSummary, SearchQuery, Vertical
+from rentals.core.models import ListingRecord, ListingSummary, SearchQuery
 
 
 class SourceAdapter(ABC):
-    """Interfaz común para extraer publicaciones desde cualquier fuente."""
+    """Interfaz común para extraer publicaciones de alquiler desde cualquier fuente."""
 
     name: str
-    supported_verticals: frozenset[Vertical]
-
-    def supports(self, vertical: Vertical) -> bool:
-        return vertical in self.supported_verticals
 
     @abstractmethod
     async def fetch_summaries(

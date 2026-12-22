@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from rentals.sources.base import SourceAdapter
+from rentals.sources.gallito import GallitoAdapter
 from rentals.sources.infocasas import InfoCasasAdapter
 
 
@@ -33,4 +34,5 @@ def build_default_registry() -> SourceRegistry:
     """Construye el registro con todos los conectores activos del proyecto."""
     registry = SourceRegistry()
     registry.register(InfoCasasAdapter())
+    registry.register(GallitoAdapter())
     return registry

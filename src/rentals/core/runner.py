@@ -1,4 +1,4 @@
-"""Orquestador incremental y concurrente de corridas de ingesta."""
+"""Orquestador incremental, concurrente y con filtros de perfil por corrida."""
 
 from __future__ import annotations
 
@@ -13,7 +13,6 @@ from rentals.core.models import (
     ListingSummary,
     ScrapeRunStats,
     SearchQuery,
-    Vertical,
     utc_now_iso,
 )
 from rentals.core.storage import SQLiteRepository
@@ -21,7 +20,7 @@ from rentals.sources.registry import SourceRegistry
 
 
 class IncrementalRunner:
-    """Ejecuta búsquedas evitando descargar fichas que no cambiaron."""
+    """Ejecuta perfiles de búsqueda evitando descargar fichas que no cambiaron."""
 
     def __init__(
         self,
@@ -43,19 +42,13 @@ class IncrementalRunner:
         force_refresh: bool = False,
         http_client: AsyncHttpClient | None = None,
     ) -> ScrapeRunStats:
-        """Ejecuta una búsqueda completa con lógica delta y concurrencia controlada."""
+        """Ejecuta una búsqueda completa con filtros de perfil y lógica incremental."""
         adapter = self.registry.get(query.source)
-        if not adapter.supports(query.vertical):
-            raise ValueError(
-                f"El conector '{adapter.name}' no soporta el vertical '{query.vertical.value}'."
-            )
-
         run_id = self.repository.start_run(query)
         stats = ScrapeRunStats(
             run_id=run_id,
             search_name=query.name,
             source=query.source,
-            vertical=query.vertical,
         )
 
         owns_client = http_client is None
@@ -76,6 +69,9 @@ class IncrementalRunner:
 
             for summary in deduped_summaries:
                 if summary.prefetched_record is not None:
+                    if not query.filters.matches(summary.prefetched_record):
+                        stats.filtered_out += 1
+                        continue
                     self._persist_record(summary.prefetched_record, summary.summary_hash, stats, now_iso)
                     continue
 
@@ -88,6 +84,10 @@ class IncrementalRunner:
                         summary_hash=summary.summary_hash,
                     )
                     stats.details_skipped += 1
+                    continue
+
+                if _summary_violates_price_filter(summary, query):
+                    stats.filtered_out += 1
                     continue
 
                 to_fetch.append(summary)
@@ -119,6 +119,9 @@ class IncrementalRunner:
                         continue
 
                     stats.details_fetched += 1
+                    if not query.filters.matches(result):
+                        stats.filtered_out += 1
+                        continue
                     self._persist_record(result, summary.summary_hash, stats, fetched_at)
 
             stats.status = "completed_with_errors" if stats.errors_count > 0 else "completed"
@@ -163,22 +166,14 @@ class IncrementalRunner:
         if prev is None or prev.detail_fetched_at is None:
             return False
 
-        # En vacacional el precio/disponibilidad depende de las fechas buscadas,
-        # por lo que siempre consultamos salvo que el listado ya traiga prefetched_record.
-        if summary.vertical == Vertical.VACATION:
-            return False
-
-        # Si el listado expone precio y cambió respecto a lo guardado, refrescamos ficha.
         if summary.price_amount is not None and (
             summary.price_amount != prev.price_amount or summary.currency != prev.currency
         ):
             return False
 
-        # Si el hash del resumen cambió, refrescamos ficha.
         if summary.summary_hash and prev.summary_hash and summary.summary_hash != prev.summary_hash:
             return False
 
-        # Refrescamos si venció el TTL configurado.
         try:
             fetched_dt = datetime.fromisoformat(prev.detail_fetched_at)
         except ValueError:
@@ -199,3 +194,25 @@ def _dedupe_summaries(summaries: list[ListingSummary]) -> list[ListingSummary]:
         seen.add(item.external_id)
         unique.append(item)
     return unique
+
+
+def _summary_violates_price_filter(summary: ListingSummary, query: SearchQuery) -> bool:
+    """Evita descargar fichas que ya desde el listado están fuera del presupuesto del perfil."""
+    filters = query.filters
+    if summary.price_amount is None or not summary.currency:
+        return False
+    if filters.currencies and summary.currency.upper() not in filters.currencies:
+        return True
+    if filters.min_price_uyu is None and filters.max_price_uyu is None:
+        return False
+    if summary.currency == "UYU":
+        price_uyu = summary.price_amount
+    elif summary.currency == "USD":
+        price_uyu = summary.price_amount * filters.usd_to_uyu_rate
+    else:
+        return False
+    if filters.min_price_uyu is not None and price_uyu < filters.min_price_uyu:
+        return True
+    if filters.max_price_uyu is not None and price_uyu > filters.max_price_uyu:
+        return True
+    return False

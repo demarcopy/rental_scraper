@@ -1,4 +1,4 @@
-"""Carga y validación de configuración YAML del proyecto."""
+"""Carga, validación y persistencia de perfiles de búsqueda en YAML."""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from typing import Any
 
 import yaml
 
-from rentals.core.models import SearchQuery, Vertical
+from rentals.core.models import SearchFilters, SearchQuery
 
 
 @dataclass(slots=True)
@@ -32,7 +32,7 @@ class IncrementalConfig:
 
 @dataclass(slots=True)
 class AppConfig:
-    """Configuración completa de ingesta."""
+    """Configuración completa de ingesta y perfiles guardados."""
 
     database_path: Path = Path("data/rentals.db")
     http: HttpConfig = field(default_factory=HttpConfig)
@@ -71,10 +71,10 @@ def load_config(config_path: Path, project_root: Path | None = None) -> AppConfi
         searches.append(
             SearchQuery(
                 name=str(item["name"]),
-                vertical=Vertical(item["vertical"]),
                 source=str(item["source"]),
                 enabled=bool(item.get("enabled", True)),
                 params=dict(item.get("params") or {}),
+                filters=SearchFilters.from_dict(item.get("filters")),
             )
         )
 
@@ -84,3 +84,44 @@ def load_config(config_path: Path, project_root: Path | None = None) -> AppConfi
         incremental=incremental,
         searches=searches,
     )
+
+
+def save_search_profile(config_path: Path, profile: SearchQuery) -> None:
+    """Crea o actualiza un perfil de búsqueda dentro de `configs/searches.yaml`."""
+    raw: dict[str, Any] = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {} if config_path.exists() else {}
+    searches: list[dict[str, Any]] = list(raw.get("searches") or [])
+
+    serialized = profile.to_dict()
+    replaced = False
+    for idx, existing in enumerate(searches):
+        if str(existing.get("name", "")).strip() == profile.name:
+            searches[idx] = serialized
+            replaced = True
+            break
+    if not replaced:
+        searches.append(serialized)
+
+    raw["searches"] = searches
+    config_path.parent.mkdir(parents=True, exist_ok=True)
+    config_path.write_text(
+        yaml.safe_dump(raw, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+
+
+def delete_search_profile(config_path: Path, name: str) -> bool:
+    """Elimina un perfil por nombre desde `configs/searches.yaml`."""
+    if not config_path.exists():
+        return False
+    raw: dict[str, Any] = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    searches: list[dict[str, Any]] = list(raw.get("searches") or [])
+    new_searches = [item for item in searches if str(item.get("name", "")).strip() != name.strip()]
+    if len(new_searches) == len(searches):
+        return False
+
+    raw["searches"] = new_searches
+    config_path.write_text(
+        yaml.safe_dump(raw, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+    return True

@@ -1,5 +1,4 @@
 database_path: data/rentals.db
-
 http:
   max_concurrency_per_domain: 4
   min_delay_seconds: 0.4
@@ -7,45 +6,117 @@ http:
   timeout_seconds: 30
   max_retries: 3
   retry_backoff_seconds: 2.0
-
 incremental:
   detail_refresh_days: 7
-
 searches:
-  - name: montevideo_1dorm_infocasas
-    vertical: permanent
-    source: infocasas
-    enabled: true
-    params:
-      country: uy
-      city: montevideo
-      operation: alquiler
-      bedrooms: 1
-      base_url: https://www.infocasas.com.uy/alquiler/inmuebles/montevideo/1-dormitorio
-      max_pages: 10
-
-  - name: maldonado_temporal_infocasas
-    vertical: vacation
-    source: infocasas
-    enabled: true
-    params:
-      country: uy
-      city: maldonado
-      base_url: https://www.infocasas.com.uy/alquiler-temporal/inmuebles/maldonado
-      season: enero
-      check_in: "2027-01-10"
-      check_out: "2027-01-17"
-      guests: 2
-      max_pages: 5
-
-  # Próximos conectores (Steps 3 y 4)
-  - name: punta_del_este_enero_airbnb
-    vertical: vacation
-    source: airbnb
-    enabled: false
-    params:
-      country: uy
-      city: punta-del-este
-      check_in: "2027-01-10"
-      check_out: "2027-01-17"
-      guests: 2
+- name: montevideo_1dorm_aptos
+  source: infocasas
+  enabled: true
+  params:
+    city: montevideo
+    property_type: apartamentos
+    bedrooms: 1
+    max_pages: 5
+  filters:
+    cities:
+    - Montevideo
+    property_types:
+    - Apartamento
+    bedrooms_min: 1
+    bedrooms_max: 1
+- name: montevideo_2dorm_aptos
+  source: infocasas
+  enabled: false
+  params:
+    city: montevideo
+    property_type: apartamentos
+    bedrooms: 2
+    max_pages: 5
+  filters:
+    cities:
+    - Montevideo
+    property_types:
+    - Apartamento
+    bedrooms_min: 2
+    bedrooms_max: 2
+- name: montevideo_casas
+  source: infocasas
+  enabled: false
+  params:
+    city: montevideo
+    property_type: casas
+    max_pages: 5
+  filters:
+    cities:
+    - Montevideo
+    property_types:
+    - Casa
+- name: mono
+  source: infocasas
+  enabled: true
+  params:
+    city: montevideo
+    property_type: apartamentos
+    bedrooms: 0
+    max_pages: 20
+  filters:
+    cities:
+    - Montevideo
+    neighborhoods:
+    - Cordón
+    - Centro
+    - Malvín
+    - Parque Rodó
+    - Punta Carretas
+    - Tres Cruces
+    - Aguada
+    - Reducto
+    - La Blanqueada
+    - Buceo
+    property_types:
+    - Apartamento
+    max_price_uyu: 25000.0
+    bedrooms_min: 0.0
+    bedrooms_max: 0.0
+- name: mono_gallito
+  source: gallito
+  enabled: true
+  params:
+    city: montevideo
+    property_type: apartamentos
+    bedrooms: 0
+    max_pages: 5
+  filters:
+    cities:
+    - Montevideo
+    neighborhoods:
+    - Cordón
+    - Centro
+    - Malvín
+    - Parque Rodó
+    - Punta Carretas
+    - Tres Cruces
+    - Aguada
+    - Reducto
+    - La Blanqueada
+    - Buceo
+    property_types:
+    - Apartamento
+    max_price_uyu: 25000.0
+    bedrooms_min: 0.0
+    bedrooms_max: 0.0
+- name: montevideo_1dorm_gallito
+  source: gallito
+  enabled: false
+  params:
+    city: montevideo
+    property_type: apartamentos
+    bedrooms: 1
+    max_pages: 5
+  filters:
+    cities:
+    - Montevideo
+    property_types:
+    - Apartamento
+    bedrooms_min: 1
+    bedrooms_max: 1

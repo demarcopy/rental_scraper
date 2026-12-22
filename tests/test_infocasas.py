@@ -1,4 +1,4 @@
-"""Pruebas unitarias con fixtures para el conector InfoCasas v2."""
+"""Pruebas unitarias con fixtures para el conector InfoCasas v2 (Montevideo)."""
 
 from __future__ import annotations
 
@@ -11,8 +11,13 @@ from typing import Any
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "src"))
 
-from rentals.core.models import SearchQuery, Vertical
-from rentals.sources.infocasas import InfoCasasAdapter, parse_detail_page, parse_listing_page
+from rentals.core.models import SearchQuery
+from rentals.sources.infocasas import (
+    InfoCasasAdapter,
+    parse_detail_page,
+    parse_listing_page,
+    resolve_base_url,
+)
 
 
 def _wrap_next_data(page_props: dict[str, Any]) -> str:
@@ -36,7 +41,28 @@ class FakeHttpClient:
 
 
 class InfoCasasTests(unittest.TestCase):
-    def test_parse_permanent_listing_page_extracts_full_prefetched_record(self) -> None:
+    def test_resolve_base_url_builds_filtered_montevideo_urls(self) -> None:
+        q1 = SearchQuery(
+            name="aptos_1d",
+            source="infocasas",
+            params={"city": "montevideo", "property_type": "apartamentos", "bedrooms": 1},
+        )
+        self.assertEqual(
+            resolve_base_url(q1),
+            "https://www.infocasas.com.uy/alquiler/apartamentos/montevideo/1-dormitorio",
+        )
+
+        q2 = SearchQuery(
+            name="pocitos_2d",
+            source="infocasas",
+            params={"city": "montevideo", "property_type": "apartamentos", "neighborhood": "Pocitos", "bedrooms": 2},
+        )
+        self.assertEqual(
+            resolve_base_url(q2),
+            "https://www.infocasas.com.uy/alquiler/apartamentos/montevideo/pocitos/2-dormitorios",
+        )
+
+    def test_parse_listing_page_extracts_full_prefetched_record(self) -> None:
         html = _wrap_next_data(
             {
                 "fetchResult": {
@@ -55,6 +81,11 @@ class InfoCasasTests(unittest.TestCase):
                                 "bathrooms": 1,
                                 "m2Built": 40,
                                 "hasGarage": True,
+                                "img": "https://cdn1.infocasas.com.uy/repo/img/cover.jpg",
+                                "images": [
+                                    {"id": 1, "image": "https://cdn1.infocasas.com.uy/repo/img/cover.jpg"},
+                                    {"id": 2, "image": "https://cdn1.infocasas.com.uy/repo/img/living.jpg"},
+                                ],
                                 "facilities": [{"id": 69, "name": "Amueblada"}],
                                 "guarantee": ["ANDA", "Porto"],
                                 "locations": {
@@ -66,6 +97,11 @@ class InfoCasasTests(unittest.TestCase):
                                 },
                                 "technicalSheet": [
                                     {"field": "property_type_name", "value": "Apartamento", "text": "Tipo"},
+                                    {"field": "construction_state_name", "value": "Excelente estado", "text": "Estado"},
+                                    {"field": "constructionYear", "value": "2022", "text": "Antigüedad"},
+                                    {"field": "disposition_name", "value": "Al frente", "text": "Disposición"},
+                                    {"field": "orientation", "value": "Norte", "text": "Orientación"},
+                                    {"field": "floor", "value": "5", "text": "Planta"},
                                     {"field": "allowPets", "value": "Sí", "text": "Acepta mascotas"},
                                     {"field": "minimumContract", "value": "24", "text": "Contrato Mínimo"},
                                 ],
@@ -75,11 +111,9 @@ class InfoCasasTests(unittest.TestCase):
                 }
             }
         )
-        query = SearchQuery(name="mvd_1d", vertical=Vertical.PERMANENT, source="infocasas")
         summaries, last_page = parse_listing_page(
             html,
-            query=query,
-            base_url="https://www.infocasas.com.uy/alquiler/inmuebles/montevideo/1-dormitorio",
+            base_url="https://www.infocasas.com.uy/alquiler/apartamentos/montevideo/1-dormitorio",
         )
 
         self.assertEqual(last_page, 12)
@@ -96,103 +130,26 @@ class InfoCasasTests(unittest.TestCase):
         self.assertAlmostEqual(record.longitude or 0.0, -56.2121601, places=5)
         self.assertEqual(record.area_m2, 40.0)
         self.assertEqual(record.property_type, "Apartamento")
+        self.assertEqual(record.condition, "Excelente estado")
+        self.assertEqual(record.construction_year, 2022)
+        self.assertEqual(record.disposition, "Al frente")
+        self.assertEqual(record.orientation, "Norte")
+        self.assertEqual(record.floor, "5")
         self.assertIn("Amueblada", record.amenities)
         self.assertIn("Garaje", record.amenities)
         self.assertIn("Acepta mascotas", record.amenities)
-        self.assertIsNotNone(record.permanent)
-        assert record.permanent is not None
-        self.assertEqual(record.permanent.common_expenses_amount, 700.0)
-        self.assertEqual(record.permanent.common_expenses_currency, "UYU")
-        self.assertEqual(record.permanent.guarantees, ["ANDA", "Porto"])
-        self.assertEqual(record.permanent.min_contract_months, 24)
-
-    def test_parse_vacation_listing_extracts_season_and_stay_total(self) -> None:
-        html = _wrap_next_data(
-            {
-                "fetchResult": {
-                    "searchFast": {
-                        "paginatorInfo": {"currentPage": 1, "lastPage": 3},
-                        "data": [
-                            {
-                                "id": 194734673,
-                                "title": "Casa con piscina en Jardines de Córdoba",
-                                "link": "/casa-piscina/194734673",
-                                "price": {"amount": 516.13, "currency": {"name": "U$S"}},
-                                "temporal_price": 516.13,
-                                "temporal_currency": {"name": "U$S"},
-                                "guests": 7,
-                                "bedrooms": 3,
-                                "bathrooms": 3,
-                                "latitude": -34.93,
-                                "longitude": -54.93,
-                                "seasons": [
-                                    {
-                                        "slug": "pqenero",
-                                        "name": "Primera Quincena Enero",
-                                        "date_begin": "2027-01-01",
-                                        "date_end": "2027-01-15",
-                                        "price_day": 600,
-                                        "rental_data": {
-                                            "price": 9000,
-                                            "currency": {"name": "U$S"},
-                                            "minimum_stay": 7,
-                                        },
-                                    },
-                                    {
-                                        "slug": "enero",
-                                        "name": "Enero",
-                                        "date_begin": "2027-01-01",
-                                        "date_end": "2027-01-31",
-                                        "price_day": 500,
-                                        "rental_data": {
-                                            "price": 15500,
-                                            "currency": {"name": "U$S"},
-                                            "minimum_stay": 15,
-                                        },
-                                    },
-                                ],
-                                "locations": {
-                                    "country": [{"name": "Uruguay"}],
-                                    "state": [{"name": "Maldonado"}],
-                                    "neighbourhood": [{"name": "Barrio Córdoba"}],
-                                },
-                                "technicalSheet": [
-                                    {"field": "property_type_name", "value": "Casa", "text": "Tipo"},
-                                ],
-                            }
-                        ],
-                    }
-                }
-            }
+        self.assertEqual(record.common_expenses_amount, 700.0)
+        self.assertEqual(record.common_expenses_currency, "UYU")
+        self.assertEqual(record.guarantees, ["ANDA", "Porto"])
+        self.assertEqual(record.min_contract_months, 24)
+        self.assertEqual(record.image_url, "https://cdn1.infocasas.com.uy/repo/img/cover.jpg")
+        self.assertEqual(
+            record.images,
+            [
+                "https://cdn1.infocasas.com.uy/repo/img/cover.jpg",
+                "https://cdn1.infocasas.com.uy/repo/img/living.jpg",
+            ],
         )
-        query = SearchQuery(
-            name="maldonado_vac",
-            vertical=Vertical.VACATION,
-            source="infocasas",
-            params={
-                "season": "pqenero",
-                "check_in": "2027-01-05",
-                "check_out": "2027-01-12",
-                "guests": 4,
-            },
-        )
-        summaries, last_page = parse_listing_page(
-            html,
-            query=query,
-            base_url="https://www.infocasas.com.uy/alquiler-temporal/inmuebles/maldonado",
-        )
-
-        self.assertEqual(last_page, 3)
-        record = summaries[0].prefetched_record
-        assert record is not None
-        self.assertEqual(record.vertical, Vertical.VACATION)
-        self.assertEqual(record.currency, "USD")
-        self.assertEqual(record.price_amount, 600.0)
-        assert record.vacation is not None
-        self.assertEqual(record.vacation.guests, 7)
-        self.assertEqual(record.vacation.nightly_price, 600.0)
-        self.assertEqual(record.vacation.total_stay_price, 4200.0)
-        self.assertEqual(record.vacation.min_nights, 7)
 
     def test_detail_fallback_extracts_area_and_expenses_from_description(self) -> None:
         html = _wrap_next_data(
@@ -208,15 +165,13 @@ class InfoCasasTests(unittest.TestCase):
                 }
             }
         )
-        query = SearchQuery(name="test", vertical=Vertical.PERMANENT, source="infocasas")
-        record = parse_detail_page(html, url="https://www.infocasas.com.uy/test/999", query=query)
+        record = parse_detail_page(html, url="https://www.infocasas.com.uy/test/999")
         self.assertEqual(record.area_m2, 43.0)
-        assert record.permanent is not None
-        self.assertEqual(record.permanent.common_expenses_amount, 4500.0)
-        self.assertEqual(record.permanent.common_expenses_currency, "UYU")
+        self.assertEqual(record.common_expenses_amount, 4500.0)
+        self.assertEqual(record.common_expenses_currency, "UYU")
 
     def test_fetch_summaries_respects_max_pages_and_survives_single_page_error(self) -> None:
-        base_url = "https://www.infocasas.com.uy/alquiler/inmuebles/montevideo/1-dormitorio"
+        base_url = "https://www.infocasas.com.uy/alquiler/apartamentos/montevideo/1-dormitorio"
         page1 = _wrap_next_data(
             {
                 "fetchResult": {
@@ -257,7 +212,6 @@ class InfoCasasTests(unittest.TestCase):
         )
         query = SearchQuery(
             name="mvd",
-            vertical=Vertical.PERMANENT,
             source="infocasas",
             params={"base_url": base_url, "max_pages": 3},
         )

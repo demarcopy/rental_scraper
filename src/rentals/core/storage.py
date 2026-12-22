@@ -13,7 +13,6 @@ from rentals.core.models import (
     ListingRecord,
     ScrapeRunStats,
     SearchQuery,
-    Vertical,
     utc_now_iso,
 )
 
@@ -25,12 +24,12 @@ CREATE TABLE IF NOT EXISTS scrape_runs (
     id INTEGER PRIMARY KEY AUTOINCREMENT,
     search_name TEXT NOT NULL,
     source TEXT NOT NULL,
-    vertical TEXT NOT NULL CHECK (vertical IN ('permanent', 'vacation')),
     params_json TEXT NOT NULL,
     started_at TEXT NOT NULL,
     finished_at TEXT,
     status TEXT NOT NULL,
     summaries_found INTEGER NOT NULL DEFAULT 0,
+    filtered_out INTEGER NOT NULL DEFAULT 0,
     details_fetched INTEGER NOT NULL DEFAULT 0,
     details_skipped INTEGER NOT NULL DEFAULT 0,
     listings_inserted INTEGER NOT NULL DEFAULT 0,
@@ -42,7 +41,6 @@ CREATE TABLE IF NOT EXISTS scrape_runs (
 CREATE TABLE IF NOT EXISTS listings (
     source TEXT NOT NULL,
     external_id TEXT NOT NULL,
-    vertical TEXT NOT NULL CHECK (vertical IN ('permanent', 'vacation')),
     url TEXT NOT NULL,
     title TEXT,
     description TEXT,
@@ -53,6 +51,11 @@ CREATE TABLE IF NOT EXISTS listings (
     latitude REAL,
     longitude REAL,
     property_type TEXT,
+    condition TEXT,
+    construction_year INTEGER,
+    disposition TEXT,
+    orientation TEXT,
+    floor TEXT,
     bedrooms REAL,
     bathrooms REAL,
     area_m2 REAL,
@@ -62,11 +65,9 @@ CREATE TABLE IF NOT EXISTS listings (
     common_expenses_currency TEXT,
     guarantees_json TEXT,
     min_contract_months INTEGER,
-    rating REAL,
-    reviews_count INTEGER,
-    min_nights INTEGER,
-    cancellation_policy TEXT,
     amenities_json TEXT,
+    image_url TEXT,
+    images_json TEXT,
     extra_json TEXT,
     summary_hash TEXT,
     content_hash TEXT,
@@ -82,19 +83,11 @@ CREATE TABLE IF NOT EXISTS price_snapshots (
     run_id INTEGER NOT NULL REFERENCES scrape_runs(id) ON DELETE CASCADE,
     source TEXT NOT NULL,
     external_id TEXT NOT NULL,
-    vertical TEXT NOT NULL CHECK (vertical IN ('permanent', 'vacation')),
     captured_at TEXT NOT NULL,
     currency TEXT,
     price_amount REAL,
     common_expenses_amount REAL,
     common_expenses_currency TEXT,
-    check_in TEXT,
-    check_out TEXT,
-    guests INTEGER,
-    nightly_price REAL,
-    cleaning_fee REAL,
-    service_fee REAL,
-    total_stay_price REAL,
     FOREIGN KEY (source, external_id) REFERENCES listings(source, external_id) ON DELETE CASCADE
 );
 
@@ -108,10 +101,10 @@ CREATE TABLE IF NOT EXISTS scrape_errors (
     occurred_at TEXT NOT NULL
 );
 
-CREATE INDEX IF NOT EXISTS idx_listings_vertical_source ON listings(vertical, source);
+CREATE INDEX IF NOT EXISTS idx_listings_source ON listings(source);
 CREATE INDEX IF NOT EXISTS idx_listings_city_neighborhood ON listings(city, neighborhood);
+CREATE INDEX IF NOT EXISTS idx_listings_price ON listings(currency, price_amount);
 CREATE INDEX IF NOT EXISTS idx_snapshots_listing ON price_snapshots(source, external_id, captured_at);
-CREATE INDEX IF NOT EXISTS idx_snapshots_vacation_dates ON price_snapshots(vertical, check_in, check_out);
 """
 
 
@@ -124,7 +117,25 @@ class SQLiteRepository:
         self._conn = sqlite3.connect(self.db_path)
         self._conn.row_factory = sqlite3.Row
         self._conn.executescript(SCHEMA_SQL)
+        self._ensure_columns()
         self._conn.commit()
+
+    def _ensure_columns(self) -> None:
+        """Agrega columnas nuevas de forma segura si ya existía una DB previa."""
+        existing_cols = {
+            row["name"] for row in self._conn.execute("PRAGMA table_info(listings)").fetchall()
+        }
+        for col_name, col_type in (
+            ("image_url", "TEXT"),
+            ("images_json", "TEXT"),
+            ("condition", "TEXT"),
+            ("construction_year", "INTEGER"),
+            ("disposition", "TEXT"),
+            ("orientation", "TEXT"),
+            ("floor", "TEXT"),
+        ):
+            if col_name not in existing_cols:
+                self._conn.execute(f"ALTER TABLE listings ADD COLUMN {col_name} {col_type}")
 
     def close(self) -> None:
         self._conn.close()
@@ -139,14 +150,17 @@ class SQLiteRepository:
         ts = started_at or utc_now_iso()
         cursor = self._conn.execute(
             """
-            INSERT INTO scrape_runs (search_name, source, vertical, params_json, started_at, status)
-            VALUES (?, ?, ?, ?, ?, 'running')
+            INSERT INTO scrape_runs (search_name, source, params_json, started_at, status)
+            VALUES (?, ?, ?, ?, 'running')
             """,
             (
                 query.name,
                 query.source,
-                query.vertical.value,
-                json.dumps(query.params, ensure_ascii=False, sort_keys=True),
+                json.dumps(
+                    {"params": query.params, "filters": query.filters.to_dict()},
+                    ensure_ascii=False,
+                    sort_keys=True,
+                ),
                 ts,
             ),
         )
@@ -161,6 +175,7 @@ class SQLiteRepository:
             SET finished_at = ?,
                 status = ?,
                 summaries_found = ?,
+                filtered_out = ?,
                 details_fetched = ?,
                 details_skipped = ?,
                 listings_inserted = ?,
@@ -173,6 +188,7 @@ class SQLiteRepository:
                 ts,
                 stats.status,
                 stats.summaries_found,
+                stats.filtered_out,
                 stats.details_fetched,
                 stats.details_skipped,
                 stats.listings_inserted,
@@ -269,15 +285,13 @@ class SQLiteRepository:
         seen_at: str | None = None,
         summary_hash: str | None = None,
     ) -> tuple[bool, bool, bool]:
-        """Inserta o actualiza un aviso y registra snapshot de precio cuando corresponde.
+        """Inserta o actualiza un aviso y crea snapshot cuando es nuevo o cambia precio/gastos.
 
         Returns:
             ``(inserted, updated, snapshot_created)``
         """
         ts = seen_at or utc_now_iso()
         content_hash = record.content_hash()
-        permanent = record.permanent
-        vacation = record.vacation
 
         existing = self._conn.execute(
             """
@@ -288,17 +302,9 @@ class SQLiteRepository:
             (record.source, record.external_id),
         ).fetchone()
 
-        common_amount = permanent.common_expenses_amount if permanent else None
-        common_currency = permanent.common_expenses_currency if permanent else None
-        guarantees_json = json.dumps(permanent.guarantees, ensure_ascii=False) if permanent else None
-        min_contract = permanent.min_contract_months if permanent else None
-
-        rating = vacation.rating if vacation else None
-        reviews_count = vacation.reviews_count if vacation else None
-        min_nights = vacation.min_nights if vacation else None
-        cancellation = vacation.cancellation_policy if vacation else None
-
+        guarantees_json = json.dumps(record.guarantees, ensure_ascii=False)
         amenities_json = json.dumps(record.amenities, ensure_ascii=False)
+        images_json = json.dumps(record.images, ensure_ascii=False)
         extra_json = json.dumps(record.extra, ensure_ascii=False, default=str) if record.extra else None
 
         inserted = existing is None
@@ -309,21 +315,20 @@ class SQLiteRepository:
             self._conn.execute(
                 """
                 INSERT INTO listings (
-                    source, external_id, vertical, url, title, description,
+                    source, external_id, url, title, description,
                     country, city, neighborhood, address, latitude, longitude,
-                    property_type, bedrooms, bathrooms, area_m2,
+                    property_type, condition, construction_year, disposition, orientation, floor,
+                    bedrooms, bathrooms, area_m2,
                     currency, price_amount,
                     common_expenses_amount, common_expenses_currency, guarantees_json, min_contract_months,
-                    rating, reviews_count, min_nights, cancellation_policy,
-                    amenities_json, extra_json, summary_hash, content_hash,
+                    amenities_json, image_url, images_json, extra_json, summary_hash, content_hash,
                     first_seen_at, last_seen_at, detail_fetched_at, is_active
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
                 """,
                 (
                     record.source,
                     record.external_id,
-                    record.vertical.value,
                     record.url,
                     record.title,
                     record.description,
@@ -334,20 +339,23 @@ class SQLiteRepository:
                     record.latitude,
                     record.longitude,
                     record.property_type,
+                    record.condition,
+                    record.construction_year,
+                    record.disposition,
+                    record.orientation,
+                    record.floor,
                     record.bedrooms,
                     record.bathrooms,
                     record.area_m2,
                     record.currency,
                     record.price_amount,
-                    common_amount,
-                    common_currency,
+                    record.common_expenses_amount,
+                    record.common_expenses_currency,
                     guarantees_json,
-                    min_contract,
-                    rating,
-                    reviews_count,
-                    min_nights,
-                    cancellation,
+                    record.min_contract_months,
                     amenities_json,
+                    record.image_url,
+                    images_json,
                     extra_json,
                     summary_hash,
                     content_hash,
@@ -361,15 +369,14 @@ class SQLiteRepository:
             price_changed = (
                 existing["currency"] != record.currency
                 or existing["price_amount"] != record.price_amount
-                or existing["common_expenses_amount"] != common_amount
-                or existing["common_expenses_currency"] != common_currency
+                or existing["common_expenses_amount"] != record.common_expenses_amount
+                or existing["common_expenses_currency"] != record.common_expenses_currency
             )
             updated = existing["content_hash"] != content_hash or price_changed
             self._conn.execute(
                 """
                 UPDATE listings
-                SET vertical = ?,
-                    url = ?,
+                SET url = ?,
                     title = ?,
                     description = ?,
                     country = ?,
@@ -379,6 +386,11 @@ class SQLiteRepository:
                     latitude = ?,
                     longitude = ?,
                     property_type = ?,
+                    condition = ?,
+                    construction_year = ?,
+                    disposition = ?,
+                    orientation = ?,
+                    floor = ?,
                     bedrooms = ?,
                     bathrooms = ?,
                     area_m2 = ?,
@@ -388,11 +400,9 @@ class SQLiteRepository:
                     common_expenses_currency = ?,
                     guarantees_json = ?,
                     min_contract_months = ?,
-                    rating = ?,
-                    reviews_count = ?,
-                    min_nights = ?,
-                    cancellation_policy = ?,
                     amenities_json = ?,
+                    image_url = COALESCE(?, image_url),
+                    images_json = ?,
                     extra_json = ?,
                     summary_hash = COALESCE(?, summary_hash),
                     content_hash = ?,
@@ -402,7 +412,6 @@ class SQLiteRepository:
                 WHERE source = ? AND external_id = ?
                 """,
                 (
-                    record.vertical.value,
                     record.url,
                     record.title,
                     record.description,
@@ -413,20 +422,23 @@ class SQLiteRepository:
                     record.latitude,
                     record.longitude,
                     record.property_type,
+                    record.condition,
+                    record.construction_year,
+                    record.disposition,
+                    record.orientation,
+                    record.floor,
                     record.bedrooms,
                     record.bathrooms,
                     record.area_m2,
                     record.currency,
                     record.price_amount,
-                    common_amount,
-                    common_currency,
+                    record.common_expenses_amount,
+                    record.common_expenses_currency,
                     guarantees_json,
-                    min_contract,
-                    rating,
-                    reviews_count,
-                    min_nights,
-                    cancellation,
+                    record.min_contract_months,
                     amenities_json,
+                    record.image_url,
+                    images_json,
                     extra_json,
                     summary_hash,
                     content_hash,
@@ -437,50 +449,36 @@ class SQLiteRepository:
                 ),
             )
 
-        # En permanente guardamos snapshot cuando el aviso es nuevo o cambió precio/gastos.
-        # En vacacional siempre guardamos snapshot porque el precio depende de la ventana de fechas.
-        should_snapshot = price_changed or record.vertical == Vertical.VACATION
-        if should_snapshot:
+        if price_changed:
             self._conn.execute(
                 """
                 INSERT INTO price_snapshots (
-                    run_id, source, external_id, vertical, captured_at,
+                    run_id, source, external_id, captured_at,
                     currency, price_amount,
-                    common_expenses_amount, common_expenses_currency,
-                    check_in, check_out, guests,
-                    nightly_price, cleaning_fee, service_fee, total_stay_price
+                    common_expenses_amount, common_expenses_currency
                 )
-                VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 """,
                 (
                     run_id,
                     record.source,
                     record.external_id,
-                    record.vertical.value,
                     ts,
                     record.currency,
                     record.price_amount,
-                    common_amount,
-                    common_currency,
-                    vacation.check_in if vacation else None,
-                    vacation.check_out if vacation else None,
-                    vacation.guests if vacation else None,
-                    vacation.nightly_price if vacation else None,
-                    vacation.cleaning_fee if vacation else None,
-                    vacation.service_fee if vacation else None,
-                    vacation.total_stay_price if vacation else None,
+                    record.common_expenses_amount,
+                    record.common_expenses_currency,
                 ),
             )
 
         self._conn.commit()
-        return inserted, updated, should_snapshot
+        return inserted, updated, price_changed
 
     def get_stats(self) -> dict[str, Any]:
-        """Devuelve un resumen operativo y de calidad por vertical y fuente."""
-        by_group = self._conn.execute(
+        """Devuelve un resumen operativo y de calidad por fuente."""
+        by_source = self._conn.execute(
             """
             SELECT
-                vertical,
                 source,
                 COUNT(*) AS total,
                 SUM(is_active) AS active,
@@ -489,16 +487,17 @@ class SQLiteRepository:
                 ROUND(100.0 * SUM(CASE WHEN neighborhood IS NOT NULL THEN 1 ELSE 0 END) / COUNT(*), 1) AS pct_neighborhood,
                 ROUND(100.0 * SUM(CASE WHEN latitude IS NOT NULL AND longitude IS NOT NULL THEN 1 ELSE 0 END) / COUNT(*), 1) AS pct_coords
             FROM listings
-            GROUP BY vertical, source
-            ORDER BY vertical, source
+            GROUP BY source
+            ORDER BY source
             """
         ).fetchall()
 
         snapshots_total = self._conn.execute("SELECT COUNT(*) FROM price_snapshots").fetchone()[0]
         recent_runs = self._conn.execute(
             """
-            SELECT id, search_name, source, vertical, status, started_at, finished_at,
-                   summaries_found, details_fetched, details_skipped, errors_count
+            SELECT id, search_name, source, status, started_at, finished_at,
+                   summaries_found, filtered_out, details_fetched, details_skipped,
+                   listings_inserted, listings_updated, errors_count
             FROM scrape_runs
             ORDER BY id DESC
             LIMIT 10
@@ -508,29 +507,121 @@ class SQLiteRepository:
         return {
             "database_path": str(self.db_path),
             "snapshots_total": int(snapshots_total),
-            "groups": [dict(row) for row in by_group],
+            "groups": [dict(row) for row in by_source],
             "recent_runs": [dict(row) for row in recent_runs],
         }
+
+    def list_listings(
+        self,
+        *,
+        source: str | None = None,
+        neighborhood: str | None = None,
+        property_type: str | None = None,
+        bedrooms: float | None = None,
+        currency: str | None = None,
+        max_price: float | None = None,
+        search: str | None = None,
+        sort: str = "recent",
+        limit: int = 60,
+        offset: int = 0,
+    ) -> tuple[list[dict[str, Any]], int]:
+        """Consulta avisos filtrados y paginados para la interfaz local o APIs."""
+        clauses: list[str] = []
+        params: list[Any] = []
+
+        if source:
+            clauses.append("source = ?")
+            params.append(source.strip().lower())
+        if neighborhood:
+            clauses.append("neighborhood = ?")
+            params.append(neighborhood.strip())
+        if property_type:
+            clauses.append("property_type = ?")
+            params.append(property_type.strip())
+        if bedrooms is not None:
+            clauses.append("bedrooms = ?")
+            params.append(float(bedrooms))
+        if currency:
+            clauses.append("currency = ?")
+            params.append(currency.strip().upper())
+        if max_price is not None:
+            clauses.append("price_amount IS NOT NULL AND price_amount <= ?")
+            params.append(float(max_price))
+        if search and search.strip():
+            like = f"%{search.strip()}%"
+            clauses.append("(title LIKE ? OR description LIKE ? OR neighborhood LIKE ? OR address LIKE ?)")
+            params.extend([like, like, like, like])
+
+        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
+
+        sort_map = {
+            "recent": "last_seen_at DESC, external_id DESC",
+            "price_asc": "price_amount IS NULL ASC, price_amount ASC",
+            "price_desc": "price_amount IS NULL ASC, price_amount DESC",
+            "area_desc": "area_m2 IS NULL ASC, area_m2 DESC",
+        }
+        order_sql = sort_map.get(sort, sort_map["recent"])
+        safe_limit = max(1, min(int(limit), 10000))
+        safe_offset = max(0, int(offset))
+
+        total = int(self._conn.execute(f"SELECT COUNT(*) FROM listings {where_sql}", params).fetchone()[0])
+        rows = self._conn.execute(
+            f"""
+            SELECT *
+            FROM listings
+            {where_sql}
+            ORDER BY {order_sql}
+            LIMIT ? OFFSET ?
+            """,
+            [*params, safe_limit, safe_offset],
+        ).fetchall()
+
+        items: list[dict[str, Any]] = []
+        for row in rows:
+            item = dict(row)
+            item["amenities"] = _safe_json_loads(item.pop("amenities_json", None), [])
+            item["guarantees"] = _safe_json_loads(item.pop("guarantees_json", None), [])
+            item["images"] = _safe_json_loads(item.pop("images_json", None), [])
+            item["extra"] = _safe_json_loads(item.pop("extra_json", None), {})
+            items.append(item)
+        return items, total
+
+    def get_filter_options(self) -> dict[str, list[Any]]:
+        """Devuelve valores únicos disponibles para poblar los filtros de la interfaz."""
+
+        def _distinct(column: str) -> list[Any]:
+            rows = self._conn.execute(
+                f"SELECT DISTINCT {column} FROM listings WHERE {column} IS NOT NULL AND TRIM(CAST({column} AS TEXT)) != '' ORDER BY {column} ASC"
+            ).fetchall()
+            return [r[0] for r in rows]
+
+        return {
+            "sources": [str(v) for v in _distinct("source")],
+            "neighborhoods": [str(v) for v in _distinct("neighborhood")],
+            "property_types": [str(v) for v in _distinct("property_type")],
+            "bedrooms": [float(v) for v in _distinct("bedrooms")],
+            "currencies": [str(v) for v in _distinct("currency")],
+        }
+
+    def clear_all(self) -> None:
+        """Elimina todos los registros de la base local para reiniciar pruebas."""
+        self._conn.execute("DELETE FROM scrape_errors")
+        self._conn.execute("DELETE FROM price_snapshots")
+        self._conn.execute("DELETE FROM listings")
+        self._conn.execute("DELETE FROM scrape_runs")
+        self._conn.commit()
 
     def export_listings(
         self,
         output_path: Path,
         *,
-        vertical: Vertical | None = None,
         source: str | None = None,
         fmt: str = "csv",
     ) -> int:
         """Exporta avisos desde SQLite a CSV o JSONL."""
-        clauses: list[str] = []
-        params: list[Any] = []
-        if vertical is not None:
-            clauses.append("vertical = ?")
-            params.append(vertical.value)
-        if source is not None:
-            clauses.append("source = ?")
-            params.append(source.lower())
+        where_sql = "WHERE source = ?" if source else ""
+        params = [source.lower()] if source else []
 
-        where_sql = f"WHERE {' AND '.join(clauses)}" if clauses else ""
         rows = self._conn.execute(
             f"SELECT * FROM listings {where_sql} ORDER BY last_seen_at DESC",
             params,
@@ -546,8 +637,9 @@ class SQLiteRepository:
 
         if fmt_clean == "csv":
             columns = list(rows[0].keys()) if rows else [
-                "source", "external_id", "vertical", "url", "title", "city", "neighborhood",
-                "currency", "price_amount", "area_m2", "last_seen_at",
+                "source", "external_id", "url", "title", "city", "neighborhood",
+                "property_type", "bedrooms", "area_m2", "currency", "price_amount",
+                "common_expenses_amount", "last_seen_at",
             ]
             with output_path.open("w", newline="", encoding="utf-8") as fh:
                 writer = csv.DictWriter(fh, fieldnames=columns)
@@ -557,3 +649,12 @@ class SQLiteRepository:
             return len(rows)
 
         raise ValueError(f"Formato no soportado: {fmt}. Usar 'csv' o 'jsonl'.")
+
+
+def _safe_json_loads(raw: str | None, default: Any) -> Any:
+    if not raw:
+        return default
+    try:
+        return json.loads(raw)
+    except json.JSONDecodeError:
+        return default

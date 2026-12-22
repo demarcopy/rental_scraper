@@ -1,11 +1,8 @@
-# Plataforma de Alquileres (v2)
+# Alquileres Montevideo (v2)
 
-Plataforma modular para recolectar, normalizar y almacenar publicaciones de alquiler desde múltiples portales con dos verticales diferenciados:
+Plataforma modular multi-portal para recolectar, filtrar y almacenar publicaciones de alquiler para vivienda permanente en **Montevideo**, con perfiles de búsqueda reutilizables y una interfaz web local para pruebas.
 
-- **Vivienda permanente (`permanent`)**: alquiler mensual, gastos comunes, garantías y superficie.
-- **Alquiler vacacional (`vacation`)**: estadías por fecha (`check_in`/`check_out`), huéspedes, tarifa por noche, cargos adicionales y valoraciones.
-
-> **Estado actual (Step 2):** núcleo de ingesta completo + conector **InfoCasas v2** (soporta `permanent` y `vacation` leyendo fichas completas desde `fetchResult.searchFast` con paginación concurrente). Próximos pasos: segundo portal permanente y conectores vacacionales dedicados.
+> **Estado actual:** núcleo de ingesta incremental sobre SQLite + perfiles con filtros en 2 niveles (`configs/searches.yaml`) + conectores **InfoCasas v2** y **Gallito Luis** + comparador web local con fotos, niveles de optimalidad y modo revisión rápida.
 
 ## Requisitos
 
@@ -20,30 +17,35 @@ python -m venv .venv
 .\.venv\Scripts\python.exe -m pip install -r requirements.txt
 ```
 
+## Perfiles y filtros (`configs/searches.yaml`)
+
+Cada perfil en `configs/searches.yaml` define:
+- **`params`**: filtros aplicados directo en la consulta/URL del portal (ciudad, tipo de propiedad, dormitorios, barrio opcional, `max_pages`).
+- **`filters`**: red de seguridad común a todos los portales aplicada antes de guardar en SQLite (`cities`, `property_types`, `bedrooms_min`/`bedrooms_max`, `max_price_uyu`, `exclude_neighborhoods`, etc.).
+
+También podés crear y guardar nuevos perfiles directamente desde la interfaz web.
+
 ## Comandos principales
 
-Listar conectores registrados:
-
 ```powershell
+# Ver conectores activos
 .\.venv\Scripts\python.exe main.py sources
-```
 
-Ver estadísticas de la base SQLite:
+# Ver perfiles guardados en configs/searches.yaml
+.\.venv\Scripts\python.exe main.py profiles
 
-```powershell
+# Ejecutar perfiles habilitados (o uno puntual con --search)
+.\.venv\Scripts\python.exe main.py run --max-pages 3
+.\.venv\Scripts\python.exe main.py run --search montevideo_1dorm_aptos --max-pages 3
+
+# Ver estadísticas de la base SQLite
 .\.venv\Scripts\python.exe main.py stats
-```
 
-Ejecutar búsquedas configuradas en `configs/searches.yaml`:
+# Exportar a CSV o JSONL
+.\.venv\Scripts\python.exe main.py export --format csv --output data/exports/montevideo.csv
 
-```powershell
-.\.venv\Scripts\python.exe main.py run --config configs/searches.yaml
-```
-
-Exportar datos desde SQLite a CSV o JSONL:
-
-```powershell
-.\.venv\Scripts\python.exe main.py export --vertical permanent --format csv --output data/exports/permanent.csv
+# Abrir la interfaz web local de pruebas (http://127.0.0.1:8000)
+.\.venv\Scripts\python.exe main.py serve --port 8000
 ```
 
 ## Tests
