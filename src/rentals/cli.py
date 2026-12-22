@@ -95,6 +95,8 @@ def _cmd_run(args: argparse.Namespace) -> int:
                 incremental_config=cfg.incremental,
             )
             for query in selected:
+                if args.max_pages is not None:
+                    query.params["max_pages"] = args.max_pages
                 print(f"Ejecutando búsqueda '{query.name}' ({query.source} / {query.vertical.value})...")
                 stats = await runner.run_search(query, force_refresh=args.force_refresh)
                 print(
@@ -152,6 +154,7 @@ def build_parser() -> argparse.ArgumentParser:
     run_parser.add_argument("--vertical", choices=[v.value for v in Vertical], help="Filtrar por vertical.")
     run_parser.add_argument("--include-disabled", action="store_true", help="Incluir búsquedas con enabled: false.")
     run_parser.add_argument("--force-refresh", action="store_true", help="Ignorar caché incremental y bajar fichas.")
+    run_parser.add_argument("--max-pages", type=int, help="Sobrescribe el límite máximo de páginas de listado.")
     run_parser.set_defaults(handler=_cmd_run)
 
     export_parser = subparsers.add_parser("export", help="Exporta avisos desde SQLite a CSV o JSONL.")

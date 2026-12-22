@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from rentals.sources.base import SourceAdapter
+from rentals.sources.infocasas import InfoCasasAdapter
 
 
 class SourceRegistry:
@@ -31,6 +32,5 @@ class SourceRegistry:
 def build_default_registry() -> SourceRegistry:
     """Construye el registro con todos los conectores activos del proyecto."""
     registry = SourceRegistry()
-    # Los conectores concretos (infocasas, mercadolibre/gallito, vacacional)
-    # se registrarán aquí a medida que se implementen en Steps 2, 3 y 4.
+    registry.register(InfoCasasAdapter())
     return registry

@@ -5,7 +5,7 @@ Plataforma modular para recolectar, normalizar y almacenar publicaciones de alqu
 - **Vivienda permanente (`permanent`)**: alquiler mensual, gastos comunes, garantías y superficie.
 - **Alquiler vacacional (`vacation`)**: estadías por fecha (`check_in`/`check_out`), huéspedes, tarifa por noche, cargos adicionales y valoraciones.
 
-> **Estado actual (Step 1):** núcleo de ingesta listo (modelos canónicos, almacenamiento SQLite con histórico de precios, cliente HTTP asíncrono con control por dominio, orquestador incremental y CLI base). Los conectores por portal se incorporan en los próximos pasos.
+> **Estado actual (Step 2):** núcleo de ingesta completo + conector **InfoCasas v2** (soporta `permanent` y `vacation` leyendo fichas completas desde `fetchResult.searchFast` con paginación concurrente). Próximos pasos: segundo portal permanente y conectores vacacionales dedicados.
 
 ## Requisitos
 

@@ -12,19 +12,34 @@ incremental:
   detail_refresh_days: 7
 
 searches:
-  # Los conectores reales se habilitan a partir de los Steps 2, 3 y 4.
   - name: montevideo_1dorm_infocasas
     vertical: permanent
     source: infocasas
-    enabled: false
+    enabled: true
     params:
       country: uy
       city: montevideo
       operation: alquiler
       bedrooms: 1
-      base_url: https://www.infocasas.com.uy/alquiler/inmuebles/1-dormitorio
+      base_url: https://www.infocasas.com.uy/alquiler/inmuebles/montevideo/1-dormitorio
+      max_pages: 10
 
-  - name: punta_del_este_enero_vacacional
+  - name: maldonado_temporal_infocasas
+    vertical: vacation
+    source: infocasas
+    enabled: true
+    params:
+      country: uy
+      city: maldonado
+      base_url: https://www.infocasas.com.uy/alquiler-temporal/inmuebles/maldonado
+      season: enero
+      check_in: "2027-01-10"
+      check_out: "2027-01-17"
+      guests: 2
+      max_pages: 5
+
+  # Próximos conectores (Steps 3 y 4)
+  - name: punta_del_este_enero_airbnb
     vertical: vacation
     source: airbnb
     enabled: false
