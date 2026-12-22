@@ -13,6 +13,7 @@ from urllib.parse import parse_qs, urlparse
 
 from rentals.core.config import delete_search_profile, load_config, save_search_profile
 from rentals.core.dedup import deduplicate_listings
+from rentals.core.geo import AvoidCircle, AvoidZonesStore
 from rentals.core.models import SearchFilters, SearchQuery
 from rentals.core.runner import IncrementalRunner
 from rentals.core.storage import SQLiteRepository
@@ -47,6 +48,10 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
     def log_message(self, format: str, *args: Any) -> None:  # noqa: A002
         return
 
+    def end_headers(self) -> None:
+        self.send_header("Cache-Control", "no-store")
+        super().end_headers()
+
     def do_GET(self) -> None:  # noqa: N802
         parsed = urlparse(self.path)
         path = parsed.path
@@ -64,8 +69,11 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
         if path == "/api/listings":
             self._handle_get_listings(params)
             return
+        if path == "/api/geo/avoid":
+            self._handle_get_avoid_zones()
+            return
 
-        if path in {"/", "/index.html", "/styles.css", "/app.js"}:
+        if path in {"/", "/index.html", "/styles.css", "/app.js"} or path.startswith("/vendor/"):
             super().do_GET()
             return
 
@@ -87,6 +95,12 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
             return
         if path == "/api/db/clear":
             self._handle_post_clear()
+            return
+        if path == "/api/geo/avoid":
+            self._handle_post_avoid_zone()
+            return
+        if path == "/api/geo/avoid/delete":
+            self._handle_delete_avoid_zone()
             return
 
         self._send_json(404, {"error": f"Ruta no encontrada: {path}"})
@@ -184,7 +198,8 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
                     "clusters_merged": 0,
                 }
 
-            evaluated = evaluate_listings(corpus)
+            avoid_store = AvoidZonesStore(self.context.project_root)
+            evaluated = evaluate_listings(corpus, avoid_store=avoid_store)
 
             # Aplicar filtros de consulta sobre el conjunto ya evaluado.
             source_f = (_first_param(params, "source") or "").lower() or None
@@ -250,6 +265,7 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
                     "offset": offset,
                     "tier_counts": tier_counts,
                     "dedup_stats": dedup_stats,
+                    "avoid_zones_configured": avoid_store.list_payload()["total"],
                     "items": page_items,
                 },
             )
@@ -401,6 +417,63 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
         finally:
             self.context.run_lock.release()
 
+    def _handle_get_avoid_zones(self) -> None:
+        try:
+            store = AvoidZonesStore(self.context.project_root)
+            self._send_json(200, store.list_payload())
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc)})
+
+    def _handle_post_avoid_zone(self) -> None:
+        try:
+            body = self._read_json_body()
+            kind = str(body.get("kind") or "circle").strip().lower()
+            nombre = str(body.get("nombre") or "").strip()
+            peso = float(body.get("peso", 10.0))
+            motivo = str(body.get("motivo") or "").strip()
+            store = AvoidZonesStore(self.context.project_root)
+
+            if kind == "circle":
+                store.add_circle(
+                    AvoidCircle(
+                        nombre=nombre,
+                        latitud=float(body["latitud"]),
+                        longitud=float(body["longitud"]),
+                        radio_m=float(body.get("radio_m", 400.0)),
+                        peso=peso,
+                        motivo=motivo,
+                    )
+                )
+            elif kind == "polygon":
+                raw_pts = body.get("points") or []
+                points = [(float(pt[0]), float(pt[1])) for pt in raw_pts if isinstance(pt, (list, tuple)) and len(pt) >= 2]
+                store.add_polygon(nombre=nombre, points_latlon=points, peso=peso, motivo=motivo)
+            else:
+                self._send_json(400, {"error": f"Tipo de zona inválido: {kind}"})
+                return
+
+            self._send_json(200, {"ok": True, **store.list_payload()})
+        except (KeyError, TypeError, ValueError) as exc:
+            self._send_json(400, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc)})
+
+    def _handle_delete_avoid_zone(self) -> None:
+        try:
+            body = self._read_json_body()
+            kind = str(body.get("kind") or "").strip().lower()
+            nombre = str(body.get("nombre") or "").strip()
+            store = AvoidZonesStore(self.context.project_root)
+            deleted = store.delete_zone(kind=kind, nombre=nombre)
+            if not deleted:
+                self._send_json(404, {"error": f"Zona '{nombre}' no encontrada."})
+                return
+            self._send_json(200, {"ok": True, **store.list_payload()})
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc)})
+
     def _read_json_body(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0") or "0")
         if length <= 0:
@@ -415,7 +488,6 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
         content = json.dumps(payload, ensure_ascii=False).encode("utf-8")
         self.send_response(status_code)
         self.send_header("Content-Type", "application/json; charset=utf-8")
-        self.send_header("Cache-Control", "no-store")
         self.send_header("Content-Length", str(len(content)))
         self.end_headers()
         self.wfile.write(content)

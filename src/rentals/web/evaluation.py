@@ -6,6 +6,7 @@ import re
 from statistics import median
 from typing import Any
 
+from rentals.core.geo import AvoidCircle, AvoidPolygon, AvoidZonesStore
 from rentals.core.models import normalize_text
 
 USD_TO_UYU = 40.0
@@ -47,10 +48,19 @@ BRIGHTNESS_POSITIVE_PATTERNS: list[tuple[str, float]] = [
 ]
 
 
-def evaluate_listings(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """Enriquece cada aviso con costo normalizado, puntajes 0–10, nivel y pros/alertas."""
+def evaluate_listings(
+    items: list[dict[str, Any]],
+    *,
+    avoid_store: AvoidZonesStore | None = None,
+) -> list[dict[str, Any]]:
+    """Enriquece cada aviso con costo normalizado, puntajes 0–10, nivel, zonas a evitar y pros/alertas."""
     if not items:
         return []
+
+    circles: list[AvoidCircle] = []
+    polygons: list[AvoidPolygon] = []
+    if avoid_store is not None:
+        circles, polygons = avoid_store.load_all()
 
     enriched = [_compute_economics(item) for item in items]
 
@@ -108,7 +118,18 @@ def evaluate_listings(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
             )
         )
 
-        evaluation = _score_listing(row, eco, med_total, med_m2, med_scope)
+        avoid_hits = (
+            avoid_store.evaluate_point(
+                row.get("latitude"),
+                row.get("longitude"),
+                circles=circles,
+                polygons=polygons,
+            )
+            if avoid_store is not None and (circles or polygons)
+            else []
+        )
+
+        evaluation = _score_listing(row, eco, med_total, med_m2, med_scope, avoid_hits=avoid_hits)
         output.append({**row, "evaluation": evaluation})
 
     return output
@@ -150,6 +171,8 @@ def _score_listing(
     med_total: float | None,
     med_m2: float | None,
     med_scope: str | None,
+    *,
+    avoid_hits: list[Any] | None = None,
 ) -> dict[str, Any]:
     haystack = _build_haystack(item)
 
@@ -220,11 +243,22 @@ def _score_listing(
     if not has_photos:
         overall_10 = max(0.0, overall_10 - 1.0)
 
+    # Penalización geográfica fuerte si el inmueble cae dentro de una zona a evitar.
+    hits = avoid_hits or []
+    avoid_penalty = hits[0].penalty if hits else 0.0
+    if avoid_penalty > 0:
+        overall_10 = max(0.0, overall_10 - avoid_penalty * 0.35)
+
     overall_pct = int(round(overall_10 * 10))
     tier_key, tier_badge, tier_tone = _tier_from_score(overall_pct)
 
     pros: list[str] = list(cond_pros) + list(light_pros)
     alerts: list[str] = list(cond_alerts) + list(light_alerts)
+
+    if hits:
+        top_hit = hits[0]
+        detail = f" ({top_hit.motivo})" if top_hit.motivo else ""
+        alerts.insert(0, f"🚫 Zona a evitar: {top_hit.nombre}{detail}")
 
     scope_label = med_scope or "Montevideo"
     if suspiciously_cheap and discount_total_pct is not None:
@@ -286,6 +320,9 @@ def _score_listing(
         },
         "traits": traits,
         "detected_amenities": detected_labels,
+        "in_avoid_zone": bool(hits),
+        "avoid_penalty": round(avoid_penalty, 2),
+        "avoid_zones": [h.to_dict() for h in hits],
         "pros": _dedupe_strs(pros)[:3],
         "alerts": _dedupe_strs(alerts)[:3],
     }

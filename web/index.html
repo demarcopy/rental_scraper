@@ -4,7 +4,8 @@
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Alquileres Montevideo · Comparador y Perfiles</title>
-    <link rel="stylesheet" href="/styles.css" />
+    <link rel="stylesheet" href="/vendor/leaflet.css" />
+    <link rel="stylesheet" href="/styles.css?v=7" />
   </head>
   <body>
     <header class="hero">
@@ -22,6 +23,10 @@
             <div class="stat-pill"><span>Barrios</span><strong id="stat-neighborhoods">0</strong></div>
             <div class="stat-pill"><span>Snapshots</span><strong id="stat-snapshots">0</strong></div>
             <div class="stat-pill fav-pill"><span>Favoritas</span><strong id="fav-counter">❤️ 0</strong></div>
+            <button id="hero-geo-btn" type="button" class="stat-pill hero-map-btn">
+              <span>Explorar</span>
+              <strong>🗺️ Mapa (<span id="hero-geo-count">0</span>)</strong>
+            </button>
           </div>
         </div>
       </div>
@@ -186,25 +191,245 @@
               <option value="recent">Más recientes</option>
             </select>
           </label>
-          <div class="field actions">
+          <div class="field actions filter-actions-row">
+            <button id="toggle-more-filters-btn" type="button" class="btn btn-secondary" aria-expanded="false">
+              ⚙️ Más filtros <span id="more-filters-badge" class="filter-badge" hidden>0</span> <span id="more-filters-arrow">▾</span>
+            </button>
             <button id="reset-filters-btn" type="button" class="btn btn-secondary">Limpiar</button>
+          </div>
+        </div>
+
+        <div id="more-filters-drawer" class="more-filters-drawer" hidden>
+          <div class="more-filters-section">
+            <h3 class="more-filters-title">Presupuesto, tamaño y edificio</h3>
+            <div class="filters-grid">
+              <label class="field">
+                <span>Total mín. (UYU)</span>
+                <input id="ef-min-price" type="number" min="0" step="1000" placeholder="Sin mín." />
+              </label>
+              <label class="field">
+                <span>Gastos comunes máx. (UYU)</span>
+                <input id="ef-max-gc" type="number" min="0" step="500" placeholder="Sin límite" />
+              </label>
+              <label class="field">
+                <span>m² mínimos</span>
+                <input id="ef-min-area" type="number" min="0" step="5" placeholder="ej. 30" />
+              </label>
+              <label class="field">
+                <span>m² máximos</span>
+                <input id="ef-max-area" type="number" min="0" step="5" placeholder="Sin máx." />
+              </label>
+              <label class="field">
+                <span>Estado / Condición</span>
+                <select id="ef-condition"><option value="">Cualquiera</option></select>
+              </label>
+              <label class="field">
+                <span>Disposición</span>
+                <select id="ef-disposition"><option value="">Cualquiera</option></select>
+              </label>
+              <label class="field">
+                <span>Año construcción mín.</span>
+                <input id="ef-min-year" type="number" min="1900" max="2035" step="1" placeholder="ej. 2015" />
+              </label>
+              <label class="field">
+                <span>Excluir barrios (coma)</span>
+                <input id="ef-exclude-neigh" type="text" placeholder="ej. centro, aguada" />
+              </label>
+            </div>
+          </div>
+
+          <div class="more-filters-section">
+            <h3 class="more-filters-title">Evaluación y fotos mínimas</h3>
+            <div class="filters-grid">
+              <label class="field">
+                <span>✨ Estado mín. (0–10)</span>
+                <select id="ef-min-estado">
+                  <option value="">Cualquiera</option>
+                  <option value="6.5">≥ 6.5 (Bueno+)</option>
+                  <option value="7.5">≥ 7.5 (Muy bueno+)</option>
+                  <option value="8.5">≥ 8.5 (Excelente / Nuevo)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>☀️ Luz mín. (0–10)</span>
+                <select id="ef-min-luz">
+                  <option value="">Cualquiera</option>
+                  <option value="6.5">≥ 6.5</option>
+                  <option value="7.5">≥ 7.5 (Luminoso+)</option>
+                  <option value="8.5">≥ 8.5 (Muy luminoso)</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>🎯 Afinidad mín. (%)</span>
+                <select id="ef-min-match">
+                  <option value="">Cualquiera</option>
+                  <option value="60">≥ 60%</option>
+                  <option value="70">≥ 70%</option>
+                  <option value="80">≥ 80%</option>
+                </select>
+              </label>
+              <label class="field">
+                <span>📸 Fotos mínimas</span>
+                <select id="ef-min-photos">
+                  <option value="">Cualquiera</option>
+                  <option value="1">Con al menos 1 foto</option>
+                  <option value="5">5 o más fotos</option>
+                  <option value="10">10 o más fotos</option>
+                </select>
+              </label>
+            </div>
+          </div>
+
+          <div class="more-filters-section">
+            <h3 class="more-filters-title">Requisitos obligatorios (filtra solo los que tienen)</h3>
+            <div id="ef-amenities" class="req-chips">
+              <button type="button" class="req-chip" data-amenity="Garaje">🚗 Garaje</button>
+              <button type="button" class="req-chip" data-amenity="Aire acond.">❄️ Aire acond.</button>
+              <button type="button" class="req-chip" data-amenity="Terraza / Balcón">🌿 Terraza / Balcón</button>
+              <button type="button" class="req-chip" data-amenity="Mascotas">🐾 Mascotas</button>
+              <button type="button" class="req-chip" data-amenity="Lavadero / Laundry">🧺 Lavadero</button>
+              <button type="button" class="req-chip" data-amenity="Seguridad / Portería">🛡️ Seguridad</button>
+              <button type="button" class="req-chip" data-amenity="Amoblado">🛋️ Amoblado</button>
+              <button type="button" class="req-chip" data-amenity="Parrillero / Barbacoa">🔥 Parrillero</button>
+              <button type="button" class="req-chip" data-amenity="A estrenar">✨ A estrenar</button>
+              <button type="button" class="req-chip" data-amenity="Patio">🪴 Patio</button>
+              <button type="button" class="req-chip" data-amenity="Gimnasio">🏋️ Gimnasio</button>
+            </div>
+          </div>
+
+          <div class="more-filters-footer">
+            <div class="more-filters-toggles">
+              <label class="dedupe-toggle">
+                <input id="ef-only-with-gc" type="checkbox" />
+                <span>Solo con GC informados</span>
+              </label>
+              <label class="dedupe-toggle">
+                <input id="ef-no-alerts" type="checkbox" />
+                <span>Sin alertas</span>
+              </label>
+              <label class="dedupe-toggle">
+                <input id="ef-only-with-coords" type="checkbox" />
+                <span>Solo con ubicación</span>
+              </label>
+              <label class="dedupe-toggle">
+                <input id="ef-multi-portal" type="checkbox" />
+                <span>En 2+ portales</span>
+              </label>
+            </div>
+            <button id="clear-extra-filters-btn" type="button" class="btn btn-secondary btn-sm">Limpiar filtros extra</button>
           </div>
         </div>
       </section>
 
       <section class="toolbar">
         <div class="toolbar-left">
+          <div class="view-mode-tabs" id="view-mode-tabs" role="tablist" aria-label="Modo de vista">
+            <button type="button" class="view-mode-btn" data-view="cards">🗂️ Tarjetas</button>
+            <button type="button" class="view-mode-btn" data-view="map">🗺️ Mapa</button>
+            <button type="button" class="view-mode-btn active" data-view="both">🗂️ + 🗺️ Ambos</button>
+          </div>
           <p id="results-info">Cargando...</p>
           <label class="dedupe-toggle">
             <input id="toggle-dedupe" type="checkbox" checked />
             <span>Agrupar duplicados</span>
           </label>
+          <label class="dedupe-toggle">
+            <input id="toggle-hide-avoid" type="checkbox" checked />
+            <span>Ocultar zonas a evitar</span>
+          </label>
+          <button id="toggle-geo-btn" type="button" class="btn btn-secondary btn-sm">🚫 Zonas a evitar (<span id="geo-btn-count">0</span>)</button>
           <button id="open-triage-btn" type="button" class="btn btn-primary btn-sm">⚡ Revisar fotos rápido</button>
         </div>
-        <div class="pager">
+        <div class="pager" id="pager">
           <button id="prev-page" type="button" class="btn btn-secondary" disabled>Anterior</button>
           <span id="page-indicator">Página 1</span>
           <button id="next-page" type="button" class="btn btn-secondary" disabled>Siguiente</button>
+        </div>
+      </section>
+
+      <section class="panel map-explorer-panel" id="geo-panel" aria-label="Mapa interactivo de alquileres">
+        <div class="map-explorer-header">
+          <div class="map-mode-tabs" id="map-mode-tabs" role="tablist">
+            <button type="button" class="tier-btn active" data-map-mode="explore">🔍 Explorar alquileres</button>
+            <button type="button" class="tier-btn" data-map-mode="avoid">🚫 Editar zonas a evitar <span class="tier-count" id="map-avoid-count">0</span></button>
+          </div>
+          <div class="map-header-right">
+            <div class="map-legend" aria-label="Referencias de color">
+              <span class="legend-item"><span class="legend-dot dot-optimo"></span>Óptimo</span>
+              <span class="legend-item"><span class="legend-dot dot-bueno"></span>Bueno</span>
+              <span class="legend-item"><span class="legend-dot dot-aceptable"></span>Aceptable</span>
+              <span class="legend-item"><span class="legend-dot dot-revisar"></span>Revisar</span>
+              <span class="legend-item"><span class="legend-dot dot-fav"></span>Favorita</span>
+            </div>
+            <button id="map-fit-btn" type="button" class="btn btn-secondary btn-sm">🎯 Encuadrar resultados</button>
+          </div>
+        </div>
+
+        <div class="geo-layout map-explorer-layout">
+          <div class="geo-map-wrap">
+            <div id="geo-map" class="geo-map" style="height: 580px; min-height: 580px; width: 100%;"></div>
+            <p id="geo-map-hint" class="geo-hint">Pasá el cursor sobre un precio para ver el puntaje o hacé clic para abrir fotos y detalles.</p>
+          </div>
+
+          <div class="geo-sidebar map-sidebar">
+            <!-- Panel de detalle en modo Explorar -->
+            <div id="map-detail-panel" class="map-detail-panel"></div>
+
+            <!-- Panel de edición en modo Zonas a evitar -->
+            <div id="geo-avoid-tools" class="geo-avoid-tools" hidden>
+              <div class="geo-mode-tabs" id="geo-mode-tabs">
+                <button type="button" class="tier-btn active" data-geo-mode="circle">📍 Punto + radio</button>
+                <button type="button" class="tier-btn" data-geo-mode="polygon">⬟ Dibujar polígono</button>
+              </div>
+
+              <form id="geo-form" class="geo-form">
+                <label class="field">
+                  <span>Nombre de la zona</span>
+                  <input id="geo-name" type="text" placeholder="ej. Esquina ruidosa / Zona a evitar" required />
+                </label>
+
+                <div id="geo-circle-fields" class="geo-subfields">
+                  <label class="field">
+                    <span>Radio: <strong id="geo-radius-label">400 m</strong></span>
+                    <input id="geo-radius" type="range" min="100" max="2000" step="50" value="400" />
+                  </label>
+                  <div class="geo-coords-row">
+                    <label class="field">
+                      <span>Latitud</span>
+                      <input id="geo-lat" type="number" step="0.000001" placeholder="-34.9011" />
+                    </label>
+                    <label class="field">
+                      <span>Longitud</span>
+                      <input id="geo-lon" type="number" step="0.000001" placeholder="-56.1645" />
+                    </label>
+                  </div>
+                </div>
+
+                <div id="geo-polygon-fields" class="geo-subfields" hidden>
+                  <p id="geo-poly-count" class="panel-sub">Puntos marcados: 0 (mínimo 3 clics en el mapa)</p>
+                  <div class="header-actions">
+                    <button id="geo-poly-undo" type="button" class="btn btn-secondary btn-sm">↩ Deshacer punto</button>
+                    <button id="geo-poly-clear" type="button" class="btn btn-secondary btn-sm">Limpiar trazo</button>
+                  </div>
+                </div>
+
+                <label class="field">
+                  <span>Motivo (opcional)</span>
+                  <input id="geo-reason" type="text" placeholder="ej. Mucho ruido / lejos del ómnibus" />
+                </label>
+
+                <button id="geo-save-btn" type="submit" class="btn btn-primary">Guardar zona a evitar</button>
+                <p id="geo-status" class="status-line" aria-live="polite"></p>
+              </form>
+
+              <div class="geo-saved">
+                <h3>Zonas guardadas (<span id="geo-saved-count">0</span>)</h3>
+                <ul id="geo-zones-list" class="geo-zones-list">
+                  <li class="muted">Todavía no cargaste zonas a evitar.</li>
+                </ul>
+              </div>
+            </div>
+          </div>
         </div>
       </section>
 
@@ -266,6 +491,7 @@
       </div>
     </div>
 
-    <script src="/app.js" defer></script>
+    <script src="/vendor/leaflet.js" defer></script>
+    <script src="/app.js?v=7" defer></script>
   </body>
 </html>

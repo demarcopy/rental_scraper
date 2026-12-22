@@ -18,3 +18,5 @@ data/*.db-wal
 data/*.db-shm
 data/exports/
 data/raw/
+configs/geo/zonas_evitar.csv
+configs/geo/zonas_evitar.geojson
