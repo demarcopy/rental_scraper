@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from rentals.sources.base import SourceAdapter
+from rentals.sources.casasweb import CasasWebAdapter
 from rentals.sources.gallito import GallitoAdapter
 from rentals.sources.infocasas import InfoCasasAdapter
 
@@ -35,4 +36,5 @@ def build_default_registry() -> SourceRegistry:
     registry = SourceRegistry()
     registry.register(InfoCasasAdapter())
     registry.register(GallitoAdapter())
+    registry.register(CasasWebAdapter())
     return registry

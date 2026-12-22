@@ -120,3 +120,45 @@ searches:
     - Apartamento
     bedrooms_min: 1
     bedrooms_max: 1
+- name: mono_casasweb
+  source: casasweb
+  enabled: true
+  params:
+    city: montevideo
+    property_type: apartamentos
+    bedrooms: 0
+    max_pages: 5
+  filters:
+    cities:
+    - Montevideo
+    neighborhoods:
+    - Cordón
+    - Centro
+    - Malvín
+    - Parque Rodó
+    - Punta Carretas
+    - Tres Cruces
+    - Aguada
+    - Reducto
+    - La Blanqueada
+    - Buceo
+    property_types:
+    - Apartamento
+    max_price_uyu: 25000.0
+    bedrooms_min: 0.0
+    bedrooms_max: 0.0
+- name: montevideo_1dorm_casasweb
+  source: casasweb
+  enabled: false
+  params:
+    city: montevideo
+    property_type: apartamentos
+    bedrooms: 1
+    max_pages: 5
+  filters:
+    cities:
+    - Montevideo
+    property_types:
+    - Apartamento
+    bedrooms_min: 1
+    bedrooms_max: 1
