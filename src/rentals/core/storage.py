@@ -586,6 +586,53 @@ class SQLiteRepository:
             items.append(item)
         return items, total
 
+    def get_price_history_summary(self) -> dict[tuple[str, str], dict[str, Any]]:
+        """Resume cambios de precio por aviso a partir de `price_snapshots`."""
+        rows = self._conn.execute(
+            """
+            SELECT source, external_id, currency, price_amount, captured_at
+            FROM price_snapshots
+            WHERE price_amount IS NOT NULL
+            ORDER BY source ASC, external_id ASC, captured_at ASC, id ASC
+            """
+        ).fetchall()
+
+        grouped: dict[tuple[str, str], list[tuple[str, float, str]]] = {}
+        for row in rows:
+            key = (str(row["source"]).lower(), str(row["external_id"]))
+            grouped.setdefault(key, []).append(
+                (str(row["currency"] or "UYU").upper(), float(row["price_amount"]), str(row["captured_at"] or ""))
+            )
+
+        def _to_uyu(amount: float, currency: str) -> float:
+            return amount * 40.0 if currency in {"USD", "U$S"} else amount
+
+        summary: dict[tuple[str, str], dict[str, Any]] = {}
+        for key, pts in grouped.items():
+            latest_curr, latest_amt, latest_at = pts[-1]
+            latest_uyu = _to_uyu(latest_amt, latest_curr)
+            # Comparar contra el snapshot anterior con precio distinto (o el inicial si hay varios)
+            prev_curr, prev_amt = latest_curr, latest_amt
+            for curr, amt, _ in reversed(pts[:-1]):
+                if abs(_to_uyu(amt, curr) - latest_uyu) >= 1.0:
+                    prev_curr, prev_amt = curr, amt
+                    break
+            prev_uyu = _to_uyu(prev_amt, prev_curr)
+            diff_uyu = round(latest_uyu - prev_uyu)
+            drop_uyu = -diff_uyu if diff_uyu < 0 else 0
+            drop_pct = round((drop_uyu / prev_uyu) * 100.0, 1) if drop_uyu > 0 and prev_uyu > 0 else 0.0
+            summary[key] = {
+                "snapshots_count": len(pts),
+                "previous_price_amount": prev_amt if drop_uyu > 0 or diff_uyu != 0 else None,
+                "previous_currency": prev_curr if drop_uyu > 0 or diff_uyu != 0 else None,
+                "latest_price_amount": latest_amt,
+                "latest_captured_at": latest_at,
+                "price_change_uyu": diff_uyu,
+                "price_drop_uyu": drop_uyu if drop_uyu > 0 else None,
+                "price_drop_pct": drop_pct if drop_uyu > 0 else None,
+            }
+        return summary
+
     def get_filter_options(self) -> dict[str, list[Any]]:
         """Devuelve valores únicos disponibles para poblar los filtros de la interfaz."""
 

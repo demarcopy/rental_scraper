@@ -13,7 +13,7 @@ from urllib.parse import parse_qs, urlparse
 
 from rentals.core.config import delete_search_profile, load_config, save_search_profile
 from rentals.core.dedup import deduplicate_listings
-from rentals.core.geo import AvoidCircle, AvoidZonesStore
+from rentals.core.geo import AvoidCircle, AvoidZonesStore, PointOfInterest, PointsOfInterestStore
 from rentals.core.models import SearchFilters, SearchQuery
 from rentals.core.runner import IncrementalRunner
 from rentals.core.storage import SQLiteRepository
@@ -72,6 +72,12 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
         if path == "/api/geo/avoid":
             self._handle_get_avoid_zones()
             return
+        if path == "/api/geo/poi":
+            self._handle_get_pois()
+            return
+        if path == "/api/filter-presets":
+            self._handle_get_filter_presets()
+            return
 
         if path in {"/", "/index.html", "/styles.css", "/app.js"} or path.startswith("/vendor/"):
             super().do_GET()
@@ -87,6 +93,9 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
         if path == "/api/runs":
             self._handle_post_run()
             return
+        if path == "/api/runs/all":
+            self._handle_post_run_all()
+            return
         if path == "/api/profiles":
             self._handle_post_profile()
             return
@@ -101,6 +110,18 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
             return
         if path == "/api/geo/avoid/delete":
             self._handle_delete_avoid_zone()
+            return
+        if path == "/api/geo/poi":
+            self._handle_post_poi()
+            return
+        if path == "/api/geo/poi/delete":
+            self._handle_delete_poi()
+            return
+        if path == "/api/filter-presets":
+            self._handle_post_filter_preset()
+            return
+        if path == "/api/filter-presets/delete":
+            self._handle_delete_filter_preset()
             return
 
         self._send_json(404, {"error": f"Ruta no encontrada: {path}"})
@@ -162,12 +183,13 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
             dedupe_raw = (_first_param(params, "dedupe") or "1").lower()
             dedupe_enabled = dedupe_raw not in {"0", "false", "no"}
             sort_key = _first_param(params, "sort") or "score"
-            limit = max(1, min(int(_first_param(params, "limit") or 40), 200))
+            limit = max(1, min(int(_first_param(params, "limit") or 40), 500))
             offset = max(0, int(_first_param(params, "offset") or 0))
 
             with SQLiteRepository(cfg.database_path) as repo:
                 # Evaluamos sobre toda la base para calcular medianas reales por barrio.
                 all_items, _ = repo.list_listings(limit=5000, offset=0)
+                price_history = repo.get_price_history_summary()
 
             if dedupe_enabled:
                 corpus, dedup_stats = deduplicate_listings(all_items)
@@ -199,7 +221,13 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
                 }
 
             avoid_store = AvoidZonesStore(self.context.project_root)
-            evaluated = evaluate_listings(corpus, avoid_store=avoid_store)
+            poi_store = PointsOfInterestStore(self.context.project_root)
+            evaluated = evaluate_listings(
+                corpus,
+                avoid_store=avoid_store,
+                poi_store=poi_store,
+                price_history=price_history,
+            )
 
             # Aplicar filtros de consulta sobre el conjunto ya evaluado.
             source_f = (_first_param(params, "source") or "").lower() or None
@@ -266,6 +294,7 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
                     "tier_counts": tier_counts,
                     "dedup_stats": dedup_stats,
                     "avoid_zones_configured": avoid_store.list_payload()["total"],
+                    "pois_configured": poi_store.list_payload()["total"],
                     "items": page_items,
                 },
             )
@@ -402,6 +431,68 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
         finally:
             self.context.run_lock.release()
 
+    def _handle_post_run_all(self) -> None:
+        if not self.context.run_lock.acquire(blocking=False):
+            self._send_json(409, {"error": "Ya hay una corrida en ejecución. Esperá a que termine."})
+            return
+
+        try:
+            body = self._read_json_body()
+            max_pages_raw = body.get("max_pages")
+            force_refresh = bool(body.get("force_refresh", False))
+
+            cfg = load_config(self.context.config_path, project_root=self.context.project_root)
+            registered = {adapter.name for adapter in self.context.registry.list_sources()}
+            targets = [s for s in cfg.searches if s.enabled and s.source in registered]
+            if not targets:
+                self._send_json(400, {"error": "No hay perfiles habilitados con conector activo."})
+                return
+
+            results: list[dict[str, Any]] = []
+            totals = {
+                "profiles_run": 0,
+                "summaries_found": 0,
+                "filtered_out": 0,
+                "listings_inserted": 0,
+                "listings_updated": 0,
+                "errors_count": 0,
+            }
+            with SQLiteRepository(cfg.database_path) as repo:
+                runner = IncrementalRunner(
+                    repo,
+                    self.context.registry,
+                    http_config=cfg.http,
+                    incremental_config=cfg.incremental,
+                )
+                for matched in targets:
+                    params = dict(matched.params)
+                    if max_pages_raw is not None and str(max_pages_raw).strip() != "":
+                        params["max_pages"] = max(1, int(max_pages_raw))
+                    query = SearchQuery(
+                        name=matched.name,
+                        source=matched.source,
+                        params=params,
+                        filters=matched.filters,
+                        enabled=matched.enabled,
+                    )
+                    stats = asyncio.run(runner.run_search(query, force_refresh=force_refresh))
+                    stats_dict = asdict(stats)
+                    results.append(stats_dict)
+                    totals["profiles_run"] += 1
+                    totals["summaries_found"] += stats.summaries_found
+                    totals["filtered_out"] += stats.filtered_out
+                    totals["listings_inserted"] += stats.listings_inserted
+                    totals["listings_updated"] += stats.listings_updated
+                    totals["errors_count"] += stats.errors_count
+
+            self._send_json(200, {"ok": True, **totals, "runs": results})
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": f"Error durante la corrida masiva: {exc}"})
+        finally:
+            self.context.run_lock.release()
+
     def _handle_post_clear(self) -> None:
         if not self.context.run_lock.acquire(blocking=False):
             self._send_json(409, {"error": "No se puede limpiar la base mientras hay una corrida activa."})
@@ -471,6 +562,114 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
             self._send_json(200, {"ok": True, **store.list_payload()})
         except ValueError as exc:
             self._send_json(400, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc)})
+
+    def _handle_get_pois(self) -> None:
+        try:
+            store = PointsOfInterestStore(self.context.project_root)
+            self._send_json(200, store.list_payload())
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc)})
+
+    def _handle_post_poi(self) -> None:
+        try:
+            body = self._read_json_body()
+            store = PointsOfInterestStore(self.context.project_root)
+            store.add_point(
+                PointOfInterest(
+                    nombre=str(body.get("nombre") or "").strip(),
+                    latitud=float(body["latitud"]),
+                    longitud=float(body["longitud"]),
+                    categoria=str(body.get("categoria") or "Otro").strip() or "Otro",
+                    notas=str(body.get("notas") or "").strip(),
+                )
+            )
+            self._send_json(200, {"ok": True, **store.list_payload()})
+        except (KeyError, TypeError, ValueError) as exc:
+            self._send_json(400, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc)})
+
+    def _handle_delete_poi(self) -> None:
+        try:
+            body = self._read_json_body()
+            nombre = str(body.get("nombre") or "").strip()
+            store = PointsOfInterestStore(self.context.project_root)
+            deleted = store.delete_point(nombre)
+            if not deleted:
+                self._send_json(404, {"error": f"Punto clave '{nombre}' no encontrado."})
+                return
+            self._send_json(200, {"ok": True, **store.list_payload()})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc)})
+
+    def _presets_path(self) -> Path:
+        return self.context.project_root / "configs" / "filter_presets.json"
+
+    def _load_filter_presets_list(self) -> list[dict[str, Any]]:
+        path = self._presets_path()
+        if not path.exists():
+            return []
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8"))
+        except json.JSONDecodeError:
+            return []
+        presets = raw.get("presets") if isinstance(raw, dict) else []
+        return [p for p in presets if isinstance(p, dict) and str(p.get("name") or "").strip()]
+
+    def _save_filter_presets_list(self, presets: list[dict[str, Any]]) -> None:
+        path = self._presets_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(json.dumps({"presets": presets}, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    def _handle_get_filter_presets(self) -> None:
+        try:
+            presets = self._load_filter_presets_list()
+            self._send_json(200, {"presets": presets, "total": len(presets)})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc)})
+
+    def _handle_post_filter_preset(self) -> None:
+        try:
+            body = self._read_json_body()
+            name = str(body.get("name") or "").strip()
+            if not name:
+                self._send_json(400, {"error": "El nombre del perfil de filtros es obligatorio."})
+                return
+
+            is_default = bool(body.get("is_default", False))
+            preset = {
+                "name": name,
+                "is_default": is_default,
+                "activePrefs": list(body.get("activePrefs") or []),
+                "filters": dict(body.get("filters") or {}),
+                "extraFilters": dict(body.get("extraFilters") or {}),
+            }
+            presets = self._load_filter_presets_list()
+            if is_default:
+                for p in presets:
+                    p["is_default"] = False
+            presets = [p for p in presets if str(p.get("name") or "").strip().lower() != name.lower()]
+            presets.append(preset)
+            self._save_filter_presets_list(presets)
+            self._send_json(200, {"ok": True, "presets": presets, "total": len(presets)})
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc)})
+
+    def _handle_delete_filter_preset(self) -> None:
+        try:
+            body = self._read_json_body()
+            name = str(body.get("name") or "").strip().lower()
+            presets = self._load_filter_presets_list()
+            kept = [p for p in presets if str(p.get("name") or "").strip().lower() != name]
+            if len(kept) == len(presets):
+                self._send_json(404, {"error": "Perfil de filtros no encontrado."})
+                return
+            self._save_filter_presets_list(kept)
+            self._send_json(200, {"ok": True, "presets": kept, "total": len(kept)})
         except Exception as exc:  # noqa: BLE001
             self._send_json(500, {"error": str(exc)})
 

@@ -1,5 +1,57 @@
 const PAGE_SIZE = 24;
 const VOTES_STORAGE_KEY = "montevideo_rentals_votes_v2";
+const NOTES_STORAGE_KEY = "montevideo_rentals_notes_v1";
+const PRESETS_STORAGE_KEY = "montevideo_rentals_filter_presets_v1";
+
+const DEFAULT_SEED_PRESET = {
+  name: "Mi búsqueda base (GC ≤4k · AA + Terraza)",
+  is_default: true,
+  activePrefs: ["good_condition", "bright", "best_price", "low_expenses", "terrace"],
+  filters: {
+    tier: "",
+    source: "",
+    neighborhood: "",
+    propertyType: "",
+    bedrooms: "",
+    currency: "",
+    maxPrice: "",
+    q: "",
+    sort: "match",
+    dedupe: true,
+    hideAvoid: true,
+  },
+  extraFilters: {
+    minPrice: "",
+    maxGc: "4000",
+    minArea: "",
+    maxArea: "",
+    condition: "",
+    disposition: "",
+    minYear: "",
+    excludeNeigh: "",
+    maxPoiM: "",
+    minEstado: "",
+    minLuz: "",
+    minMatch: "",
+    minPhotos: "5",
+    guarantees: [],
+    amenities: ["Aire acond.", "Terraza / Balcón"],
+    onlyNew: false,
+    onlyPriceDrop: false,
+    onlyWithGc: false,
+    noAlerts: false,
+    onlyWithCoords: true,
+    multiPortal: false,
+  },
+};
+
+const CONTACT_STATUSES = [
+  ["por_contactar", "📌 Por contactar"],
+  ["contactado", "💬 Contactado"],
+  ["visita_agendada", "📅 Visita agendada"],
+  ["visitado", "✅ Visitado"],
+  ["descartado_visita", "❌ Descartado tras visita"],
+];
 
 const state = {
   tier: "",
@@ -14,12 +66,14 @@ const state = {
   dedupe: true,
   hideAvoid: true,
   viewMode: "both", // "cards" | "map" | "both"
-  mapMode: "explore", // "explore" | "avoid"
+  mapMode: "explore", // "explore" | "poi" | "avoid"
   selectedMapKey: null,
   lastFilteredItems: [],
   hasAutoFittedMap: false,
   dedupStats: null,
   avoidZones: { circles: [], polygons: [], total: 0 },
+  pois: [],
+  draftPoi: null, // { lat, lon }
   geoMode: "circle",
   draftCircle: null, // { lat, lon }
   draftPolygonPts: [], // [[lat, lon], ...]
@@ -29,6 +83,9 @@ const state = {
   sources: [],
   activePrefs: new Set(["good_condition", "bright", "best_price", "low_expenses"]),
   votes: loadVotes(), // { "source:external_id": "fav" | "disc" }
+  notes: loadNotes(), // { "source:external_id": { status, note } }
+  filterPresets: [],
+  activePresetName: null,
   extraFilters: createEmptyExtraFilters(),
 };
 
@@ -42,11 +99,15 @@ function createEmptyExtraFilters() {
     disposition: "",
     minYear: "",
     excludeNeigh: "",
+    maxPoiM: "",
     minEstado: "",
     minLuz: "",
     minMatch: "",
     minPhotos: "",
+    guarantees: new Set(),
     amenities: new Set(),
+    onlyNew: false,
+    onlyPriceDrop: false,
     onlyWithGc: false,
     noAlerts: false,
     onlyWithCoords: false,
@@ -65,6 +126,7 @@ let triagePhotoIdx = 0;
 let leafletMap = null;
 let listingsLayer = null;
 let zonesLayer = null;
+let poisLayer = null;
 let draftLayer = null;
 let mapMarkersByKey = new Map();
 
@@ -77,6 +139,7 @@ const els = {
   runSearch: document.querySelector("#run-search"),
   runMaxPages: document.querySelector("#run-max-pages"),
   runSubmit: document.querySelector("#run-submit"),
+  runAllBtn: document.querySelector("#run-all-btn"),
   runStatus: document.querySelector("#run-status"),
   profileSummary: document.querySelector("#profile-summary"),
   toggleNewProfileBtn: document.querySelector("#toggle-new-profile-btn"),
@@ -93,6 +156,12 @@ const els = {
   clearDbBtn: document.querySelector("#clear-db-btn"),
   prefChips: document.querySelector("#pref-chips"),
   resetPrefsBtn: document.querySelector("#reset-prefs-btn"),
+  filterPresetsList: document.querySelector("#filter-presets-list"),
+  toggleSavePresetBtn: document.querySelector("#toggle-save-preset-btn"),
+  savePresetForm: document.querySelector("#save-preset-form"),
+  presetNameInput: document.querySelector("#preset-name-input"),
+  presetDefaultCheck: document.querySelector("#preset-default-check"),
+  cancelSavePresetBtn: document.querySelector("#cancel-save-preset-btn"),
   tierTabs: document.querySelector("#tier-tabs"),
   tcOptimo: document.querySelector("#tc-optimo"),
   tcBueno: document.querySelector("#tc-bueno"),
@@ -121,11 +190,15 @@ const els = {
   efDisposition: document.querySelector("#ef-disposition"),
   efMinYear: document.querySelector("#ef-min-year"),
   efExcludeNeigh: document.querySelector("#ef-exclude-neigh"),
+  efMaxPoiM: document.querySelector("#ef-max-poi-m"),
   efMinEstado: document.querySelector("#ef-min-estado"),
   efMinLuz: document.querySelector("#ef-min-luz"),
   efMinMatch: document.querySelector("#ef-min-match"),
   efMinPhotos: document.querySelector("#ef-min-photos"),
+  efGuarantees: document.querySelector("#ef-guarantees"),
   efAmenities: document.querySelector("#ef-amenities"),
+  efOnlyNew: document.querySelector("#ef-only-new"),
+  efOnlyPriceDrop: document.querySelector("#ef-only-price-drop"),
   efOnlyWithGc: document.querySelector("#ef-only-with-gc"),
   efNoAlerts: document.querySelector("#ef-no-alerts"),
   efOnlyWithCoords: document.querySelector("#ef-only-with-coords"),
@@ -142,9 +215,21 @@ const els = {
   geoBtnCount: document.querySelector("#geo-btn-count"),
   geoPanel: document.querySelector("#geo-panel"),
   mapModeTabs: document.querySelector("#map-mode-tabs"),
+  mapPoiCount: document.querySelector("#map-poi-count"),
   mapAvoidCount: document.querySelector("#map-avoid-count"),
   mapFitBtn: document.querySelector("#map-fit-btn"),
   mapDetailPanel: document.querySelector("#map-detail-panel"),
+  geoPoiTools: document.querySelector("#geo-poi-tools"),
+  poiForm: document.querySelector("#poi-form"),
+  poiName: document.querySelector("#poi-name"),
+  poiCategory: document.querySelector("#poi-category"),
+  poiLat: document.querySelector("#poi-lat"),
+  poiLon: document.querySelector("#poi-lon"),
+  poiNotes: document.querySelector("#poi-notes"),
+  poiSaveBtn: document.querySelector("#poi-save-btn"),
+  poiStatus: document.querySelector("#poi-status"),
+  poiSavedCount: document.querySelector("#poi-saved-count"),
+  poiList: document.querySelector("#poi-list"),
   geoAvoidTools: document.querySelector("#geo-avoid-tools"),
   geoMapEl: document.querySelector("#geo-map"),
   geoMapHint: document.querySelector("#geo-map-hint"),
@@ -164,6 +249,7 @@ const els = {
   geoStatus: document.querySelector("#geo-status"),
   geoSavedCount: document.querySelector("#geo-saved-count"),
   geoZonesList: document.querySelector("#geo-zones-list"),
+  openCompareBtn: document.querySelector("#open-compare-btn"),
   openTriageBtn: document.querySelector("#open-triage-btn"),
   prevPage: document.querySelector("#prev-page"),
   nextPage: document.querySelector("#next-page"),
@@ -184,6 +270,10 @@ const els = {
   triageDiscard: document.querySelector("#triage-discard"),
   triageSkip: document.querySelector("#triage-skip"),
   triageFav: document.querySelector("#triage-fav"),
+  compareModal: document.querySelector("#compare-modal"),
+  compareTitle: document.querySelector("#compare-title"),
+  compareBody: document.querySelector("#compare-body"),
+  compareClose: document.querySelector("#compare-close"),
 };
 
 let searchDebounce = null;
@@ -197,12 +287,17 @@ async function init() {
   setViewMode(state.viewMode, { initOnly: true });
   setMapMode(state.mapMode);
   await loadConfig();
-  await loadAvoidZones();
+  await Promise.all([loadAvoidZones(), loadPois(), loadFilterPresets()]);
+  const defaultPreset = state.filterPresets.find((p) => p.is_default);
+  if (defaultPreset) {
+    applyFilterPreset(defaultPreset, { reload: false });
+  }
   await refreshAll();
 }
 
 function bindEvents() {
   els.runForm.addEventListener("submit", handleRunSubmit);
+  els.runAllBtn.addEventListener("click", handleRunAll);
   els.runSearch.addEventListener("change", renderSelectedProfileSummary);
   els.clearDbBtn.addEventListener("click", handleClearDb);
 
@@ -369,6 +464,19 @@ function bindEvents() {
   els.geoForm.addEventListener("submit", handleSaveAvoidZone);
   els.geoZonesList.addEventListener("click", handleDeleteAvoidZoneClick);
 
+  els.poiForm.addEventListener("submit", handleSavePoi);
+  els.poiList.addEventListener("click", handleDeletePoiClick);
+  for (const coordInput of [els.poiLat, els.poiLon]) {
+    coordInput.addEventListener("change", () => {
+      const lat = Number(els.poiLat.value);
+      const lon = Number(els.poiLon.value);
+      if (!Number.isNaN(lat) && !Number.isNaN(lon) && els.poiLat.value && els.poiLon.value) {
+        state.draftPoi = { lat, lon };
+        renderDraftOnMap();
+      }
+    });
+  }
+
   els.toggleMoreFiltersBtn.addEventListener("click", () => {
     const willOpen = els.moreFiltersDrawer.hidden;
     els.moreFiltersDrawer.hidden = !willOpen;
@@ -383,6 +491,7 @@ function bindEvents() {
     [els.efMaxArea, "maxArea"],
     [els.efMinYear, "minYear"],
     [els.efExcludeNeigh, "excludeNeigh"],
+    [els.efMaxPoiM, "maxPoiM"],
   ]) {
     el.addEventListener("input", () => {
       clearTimeout(extraFilterDebounce);
@@ -411,6 +520,22 @@ function bindEvents() {
     });
   }
 
+  els.efGuarantees.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-guarantee]");
+    if (!btn) return;
+    const label = btn.dataset.guarantee;
+    if (state.extraFilters.guarantees.has(label)) {
+      state.extraFilters.guarantees.delete(label);
+      btn.classList.remove("active");
+    } else {
+      state.extraFilters.guarantees.add(label);
+      btn.classList.add("active");
+    }
+    state.page = 1;
+    updateExtraFiltersBadge();
+    renderCurrentListings();
+  });
+
   els.efAmenities.addEventListener("click", (event) => {
     const btn = event.target.closest("button[data-amenity]");
     if (!btn) return;
@@ -428,6 +553,8 @@ function bindEvents() {
   });
 
   for (const [el, key] of [
+    [els.efOnlyNew, "onlyNew"],
+    [els.efOnlyPriceDrop, "onlyPriceDrop"],
     [els.efOnlyWithGc, "onlyWithGc"],
     [els.efNoAlerts, "noAlerts"],
     [els.efOnlyWithCoords, "onlyWithCoords"],
@@ -441,13 +568,31 @@ function bindEvents() {
     });
   }
 
+  els.toggleSavePresetBtn.addEventListener("click", () => {
+    els.savePresetForm.hidden = !els.savePresetForm.hidden;
+    if (!els.savePresetForm.hidden) {
+      els.presetNameInput.value = state.activePresetName || "";
+      const existing = state.filterPresets.find((p) => p.name === state.activePresetName);
+      els.presetDefaultCheck.checked = Boolean(existing?.is_default);
+      els.presetNameInput.focus();
+    }
+  });
+  els.cancelSavePresetBtn.addEventListener("click", () => {
+    els.savePresetForm.hidden = true;
+  });
+  els.savePresetForm.addEventListener("submit", handleSaveFilterPreset);
+  els.filterPresetsList.addEventListener("click", handlePresetBarClick);
+
   els.clearExtraFiltersBtn.addEventListener("click", () => {
+    state.activePresetName = null;
     clearExtraFilters();
+    renderFilterPresetsList();
     state.page = 1;
     renderCurrentListings();
   });
 
   els.resetFiltersBtn.addEventListener("click", async () => {
+    state.activePresetName = null;
     state.tier = "";
     state.source = "";
     state.neighborhood = "";
@@ -467,6 +612,7 @@ function bindEvents() {
     els.filterMaxPrice.value = "";
     els.filterSort.value = "match";
     clearExtraFilters();
+    renderFilterPresetsList();
     for (const tab of els.tierTabs.querySelectorAll(".tier-btn")) {
       tab.classList.toggle("active", tab.dataset.tier === "");
     }
@@ -487,6 +633,25 @@ function bindEvents() {
   });
 
   els.listingsGrid.addEventListener("click", handleCardClick);
+  els.listingsGrid.addEventListener("change", handleNoteChange);
+  els.listingsGrid.addEventListener("input", handleNoteInput);
+  els.mapDetailPanel.addEventListener("change", handleNoteChange);
+  els.mapDetailPanel.addEventListener("input", handleNoteInput);
+
+  // Compare favorites modal
+  els.openCompareBtn.addEventListener("click", openCompareModal);
+  els.compareClose.addEventListener("click", closeCompareModal);
+  els.compareModal.addEventListener("click", (e) => {
+    if (e.target === els.compareModal) closeCompareModal();
+  });
+  els.compareBody.addEventListener("change", handleNoteChange);
+  els.compareBody.addEventListener("input", handleNoteInput);
+  els.compareBody.addEventListener("click", (e) => {
+    const btn = e.target.closest("[data-compare-focus]");
+    if (!btn) return;
+    closeCompareModal();
+    focusListingOnMap(btn.dataset.compareFocus, { scroll: true });
+  });
 
   // Lightbox
   els.lbClose.addEventListener("click", closeLightbox);
@@ -520,6 +685,10 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
+    if (els.compareModal.classList.contains("open")) {
+      if (e.key === "Escape") closeCompareModal();
+      return;
+    }
     if (els.lightbox.classList.contains("open")) {
       if (e.key === "Escape") closeLightbox();
       if (e.key === "ArrowLeft") stepLightbox(-1);
@@ -572,6 +741,7 @@ async function loadConfig(selectProfileName = null) {
   }
 
   els.runSubmit.disabled = available.length === 0;
+  els.runAllBtn.disabled = available.length === 0;
   renderSelectedProfileSummary();
 }
 
@@ -664,7 +834,7 @@ async function loadListings() {
   if (state.q) params.set("q", state.q);
   params.set("dedupe", state.dedupe ? "1" : "0");
   params.set("sort", "score");
-  params.set("limit", "200");
+  params.set("limit", "500");
   params.set("offset", "0");
 
   const res = await fetch(`/api/listings?${params.toString()}`);
@@ -704,14 +874,20 @@ function clearExtraFilters() {
   els.efDisposition.value = "";
   els.efMinYear.value = "";
   els.efExcludeNeigh.value = "";
+  els.efMaxPoiM.value = "";
   els.efMinEstado.value = "";
   els.efMinLuz.value = "";
   els.efMinMatch.value = "";
   els.efMinPhotos.value = "";
+  els.efOnlyNew.checked = false;
+  els.efOnlyPriceDrop.checked = false;
   els.efOnlyWithGc.checked = false;
   els.efNoAlerts.checked = false;
   els.efOnlyWithCoords.checked = false;
   els.efMultiPortal.checked = false;
+  for (const btn of els.efGuarantees.querySelectorAll("button[data-guarantee]")) {
+    btn.classList.remove("active");
+  }
   for (const btn of els.efAmenities.querySelectorAll("button[data-amenity]")) {
     btn.classList.remove("active");
   }
@@ -730,6 +906,7 @@ function countActiveExtraFilters() {
     "disposition",
     "minYear",
     "excludeNeigh",
+    "maxPoiM",
     "minEstado",
     "minLuz",
     "minMatch",
@@ -737,7 +914,10 @@ function countActiveExtraFilters() {
   ]) {
     if (ef[k] !== "" && ef[k] != null) count += 1;
   }
+  count += ef.guarantees.size;
   count += ef.amenities.size;
+  if (ef.onlyNew) count += 1;
+  if (ef.onlyPriceDrop) count += 1;
   if (ef.onlyWithGc) count += 1;
   if (ef.noAlerts) count += 1;
   if (ef.onlyWithCoords) count += 1;
@@ -814,6 +994,9 @@ function matchesExtraFilters(item) {
       if (neigh && excluded.some((token) => neigh.includes(token))) return false;
     }
   }
+  if (ef.maxPoiM !== "") {
+    if (ev.nearest_poi_m == null || Number(ev.nearest_poi_m) > Number(ef.maxPoiM)) return false;
+  }
   if (ef.minEstado !== "") {
     if (Number(scores.estado ?? 0) < Number(ef.minEstado)) return false;
   }
@@ -826,11 +1009,28 @@ function matchesExtraFilters(item) {
   if (ef.minPhotos !== "") {
     if (getPhotos(item).length < Number(ef.minPhotos)) return false;
   }
+  if (ef.guarantees.size > 0) {
+    const presentG = new Set((ev.guarantees || []).map((g) => String(g)));
+    let matchedAny = false;
+    for (const g of ef.guarantees) {
+      if (presentG.has(g)) {
+        matchedAny = true;
+        break;
+      }
+    }
+    if (!matchedAny) return false;
+  }
   if (ef.amenities.size > 0) {
     const present = new Set((ev.detected_amenities || []).map((a) => String(a)));
     for (const req of ef.amenities) {
       if (!present.has(req)) return false;
     }
+  }
+  if (ef.onlyNew && !ev.is_new) {
+    return false;
+  }
+  if (ef.onlyPriceDrop && !(Number(ev.price_drop_uyu || 0) > 0)) {
+    return false;
   }
   if (ef.onlyWithGc && getCommonExpensesUyu(item) == null) {
     return false;
@@ -878,6 +1078,8 @@ function getSortedPreparedItems() {
     items.sort((a, b) => (b.evaluation?.total_monthly_uyu ?? -1) - (a.evaluation?.total_monthly_uyu ?? -1));
   } else if (state.sort === "area_desc") {
     items.sort((a, b) => (b.area_m2 ?? -1) - (a.area_m2 ?? -1));
+  } else if (state.sort === "poi_asc") {
+    items.sort((a, b) => (a.evaluation?.nearest_poi_m ?? 1e12) - (b.evaluation?.nearest_poi_m ?? 1e12));
   } else {
     items.sort((a, b) => String(b.last_seen_at || "").localeCompare(String(a.last_seen_at || "")));
   }
@@ -1090,6 +1292,7 @@ function renderCard(item) {
           </div>
         </div>
 
+        ${renderOpportunityBadges(ev)}
         <div class="scores-grid">
           ${renderBar("✨ Estado & Calidad", scores.estado)}
           ${renderBar("☀️ Luz & Disposición", scores.luz)}
@@ -1099,9 +1302,12 @@ function renderCard(item) {
           ${renderBar("📐 Precio / m²", scores.precio_m2)}
         </div>
 
+        ${renderPoiStripHtml(ev)}
+        ${renderGuaranteesHtml(ev)}
         ${insightsHtml ? `<div class="insights">${insightsHtml}</div>` : ""}
         ${chipsHtml}
         ${dupHtml}
+        ${vote === "fav" ? renderFavTrackerHtml(item) : ""}
 
         <div class="card-footer">
           <div class="vote-btns">
@@ -1120,6 +1326,100 @@ function renderCard(item) {
       </div>
     </article>
   `;
+}
+
+function renderOpportunityBadges(ev) {
+  const badges = [];
+  if (ev.is_new) {
+    badges.push(`<span class="opp-badge is-new">🆕 Nuevo</span>`);
+  }
+  if (ev.price_drop_uyu && Number(ev.price_drop_uyu) > 0) {
+    const pct = ev.price_drop_pct ? ` (-${Math.round(Number(ev.price_drop_pct))}%)` : "";
+    badges.push(`<span class="opp-badge is-drop">📉 Bajó $ ${formatInt(ev.price_drop_uyu)}${pct}</span>`);
+  }
+  return badges.length ? `<div class="opp-badges">${badges.join("")}</div>` : "";
+}
+
+function renderGuaranteesHtml(ev) {
+  const list = ev.guarantees || [];
+  if (!list.length) return "";
+  return `
+    <div class="guarantees-strip">
+      <strong>🛡️ Garantías:</strong>
+      ${list.map((g) => `<span class="chip-guarantee">${escapeHtml(g)}</span>`).join("")}
+    </div>
+  `;
+}
+
+function renderPoiStripHtml(ev) {
+  const pois = (ev.poi_distances || []).slice(0, 2);
+  if (!pois.length) return "";
+  return `
+    <div class="poi-strip">
+      ${pois
+        .map((p) => {
+          const distLabel = p.distance_m >= 1000 ? `${p.distance_km} km` : `${p.distance_m} m`;
+          return `<span class="poi-chip">⭐ ${escapeHtml(p.nombre)}: ${distLabel} (~${p.walk_min} min a pie)</span>`;
+        })
+        .join("")}
+    </div>
+  `;
+}
+
+function getItemNote(key) {
+  return state.notes[key] || { status: "por_contactar", note: "" };
+}
+
+function renderFavTrackerHtml(item) {
+  const entry = getItemNote(item._key);
+  return `
+    <div class="fav-tracker">
+      <div class="fav-tracker-row">
+        <select data-note-status="1" data-key="${escapeHtml(item._key)}" aria-label="Estado del contacto">
+          ${CONTACT_STATUSES.map(
+            ([val, label]) => `<option value="${val}" ${entry.status === val ? "selected" : ""}>${label}</option>`,
+          ).join("")}
+        </select>
+        <input type="text" data-note-text="1" data-key="${escapeHtml(item._key)}"
+               value="${escapeHtml(entry.note || "")}"
+               placeholder="Nota personal: ej. escribí por WhatsApp, pide Porto..." />
+      </div>
+    </div>
+  `;
+}
+
+function handleNoteChange(event) {
+  const sel = event.target.closest("select[data-note-status]");
+  if (!sel) return;
+  const key = sel.dataset.key;
+  const item = state.allItems.find((i) => itemKey(i) === key);
+  if (!item) return;
+  applyClusterNote(item, { status: sel.value });
+  saveNotes(state.notes);
+}
+
+function handleNoteInput(event) {
+  const inp = event.target.closest("input[data-note-text]");
+  if (!inp) return;
+  const key = inp.dataset.key;
+  const item = state.allItems.find((i) => itemKey(i) === key);
+  if (!item) return;
+  applyClusterNote(item, { note: inp.value });
+  saveNotes(state.notes);
+}
+
+function applyClusterNote(item, patch) {
+  const keys = [itemKey(item)];
+  for (const dup of item.duplicates || []) {
+    if (dup.source && dup.external_id) {
+      keys.push(`${dup.source}:${dup.external_id}`);
+    }
+  }
+  const base = getItemNote(keys[0]);
+  const updated = { ...base, ...patch };
+  for (const k of keys) {
+    state.notes[k] = updated;
+  }
 }
 
 function buildMetaParts(item) {
@@ -1389,6 +1689,7 @@ async function handleRunSubmit(event) {
   const maxPages = Number(els.runMaxPages.value || 3);
   setStatus(`Ejecutando perfil "${search}" (hasta ${maxPages} páginas)...`, "");
   els.runSubmit.disabled = true;
+  els.runAllBtn.disabled = true;
   els.clearDbBtn.disabled = true;
 
   try {
@@ -1410,6 +1711,38 @@ async function handleRunSubmit(event) {
     setStatus(err.message, "error");
   } finally {
     els.runSubmit.disabled = false;
+    els.runAllBtn.disabled = false;
+    els.clearDbBtn.disabled = false;
+  }
+}
+
+async function handleRunAll() {
+  const maxPages = Number(els.runMaxPages.value || 3);
+  setStatus(`Ejecutando TODOS los perfiles habilitados (hasta ${maxPages} págs. c/u)...`, "");
+  els.runSubmit.disabled = true;
+  els.runAllBtn.disabled = true;
+  els.clearDbBtn.disabled = true;
+
+  try {
+    const res = await fetch("/api/runs/all", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ max_pages: maxPages }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Falló la corrida masiva.");
+
+    setStatus(
+      `OK (${data.profiles_run} perfiles): ${data.summaries_found} encontrados, ${data.filtered_out} filtrados, ${data.listings_inserted} nuevos, ${data.listings_updated} actualizados, ${data.errors_count} errores.`,
+      "ok",
+    );
+    state.page = 1;
+    await refreshAll();
+  } catch (err) {
+    setStatus(err.message, "error");
+  } finally {
+    els.runSubmit.disabled = false;
+    els.runAllBtn.disabled = false;
     els.clearDbBtn.disabled = false;
   }
 }
@@ -1435,8 +1768,111 @@ function getPhotos(item) {
 }
 
 function updateVoteCounters() {
-  const favCount = Object.values(state.votes).filter((v) => v === "fav").length;
+  const activeFavItems = state.allItems.filter((i) => state.votes[itemKey(i)] === "fav");
+  const favCount = activeFavItems.length || Object.values(state.votes).filter((v) => v === "fav").length;
   els.favCounter.textContent = `❤️ ${favCount}`;
+  if (els.openCompareBtn) {
+    els.openCompareBtn.disabled = activeFavItems.length === 0;
+    els.openCompareBtn.textContent = `📊 Comparar favoritas (${activeFavItems.length})`;
+  }
+}
+
+function loadNotes() {
+  try {
+    return JSON.parse(localStorage.getItem(NOTES_STORAGE_KEY) || "{}");
+  } catch {
+    return {};
+  }
+}
+
+function saveNotes(notes) {
+  localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(notes));
+}
+
+function openCompareModal() {
+  const favs = getSortedPreparedItems().filter((i) => state.votes[i._key] === "fav");
+  if (!favs.length) return;
+  els.compareTitle.textContent = `📊 Comparador de favoritas (${favs.length})`;
+
+  const totals = favs.map((i) => i.evaluation?.total_monthly_uyu).filter((v) => v != null);
+  const minTotal = totals.length ? Math.min(...totals) : null;
+  const m2Costs = favs.map((i) => i.evaluation?.cost_per_m2_uyu).filter((v) => v != null);
+  const minM2 = m2Costs.length ? Math.min(...m2Costs) : null;
+  const maxMatch = Math.max(...favs.map((i) => i._match || 0));
+
+  const headerCells = favs
+    .map((item) => {
+      const photo = getPhotos(item)[0];
+      const ev = item.evaluation || {};
+      return `
+        <th>
+          ${photo ? `<img class="compare-photo" src="${escapeHtml(photo)}" referrerpolicy="no-referrer" alt="" />` : ""}
+          <div class="card-zone">${escapeHtml(item.neighborhood || "Montevideo")} · ${escapeHtml(item.source)}</div>
+          <div style="font-size:13.5px;color:var(--navy);line-height:1.25;margin-bottom:4px">${escapeHtml(item.title || "Sin título")}</div>
+          <span class="tier-badge ${ev.tier_tone || "mid"}" style="font-size:11px;padding:3px 8px">${escapeHtml(ev.tier_badge || "")}</span>
+        </th>
+      `;
+    })
+    .join("");
+
+  const row = (label, fn) => `<tr><td>${label}</td>${favs.map(fn).join("")}</tr>`;
+
+  els.compareBody.innerHTML = `
+    <table class="compare-table">
+      <thead>
+        <tr>
+          <th>Propiedad</th>
+          ${headerCells}
+        </tr>
+      </thead>
+      <tbody>
+        ${row("🎯 Afinidad", (i) => `<td class="${i._match === maxMatch ? "compare-best" : ""}">${i._match}% (Base ${i.evaluation?.overall_score || 0}/100)</td>`)}
+        ${row("💸 Alquiler + GC", (i) => {
+          const ev = i.evaluation || {};
+          const gc = i.common_expenses_amount ? `+ ${formatPrice(i.common_expenses_amount, i.common_expenses_currency || "UYU")} GC` : "GC s/d";
+          const isBest = minTotal != null && ev.total_monthly_uyu === minTotal;
+          return `<td class="${isBest ? "compare-best" : ""}"><strong>${escapeHtml(formatPrice(i.price_amount, i.currency))}</strong><br/><span class="muted">${escapeHtml(gc)}</span>${ev.total_monthly_uyu ? `<br/>Total: $ ${formatInt(ev.total_monthly_uyu)}` : ""}</td>`;
+        })}
+        ${row("📐 Superficie y $/m²", (i) => {
+          const ev = i.evaluation || {};
+          const isBest = minM2 != null && ev.cost_per_m2_uyu === minM2;
+          return `<td class="${isBest ? "compare-best" : ""}">${i.area_m2 ? `${Math.round(i.area_m2)} m²` : "s/d"}${ev.cost_per_m2_uyu ? `<br/>$${formatInt(ev.cost_per_m2_uyu)}/m²` : ""}</td>`;
+        })}
+        ${row("✨ Evaluación", (i) => {
+          const s = i.evaluation?.scores || {};
+          return `<td>Estado: <strong>${(s.estado ?? 5).toFixed(1)}</strong> · Luz: <strong>${(s.luz ?? 5).toFixed(1)}</strong><br/>Precio: <strong>${(s.precio_barrio ?? 5).toFixed(1)}</strong> · Gastos: <strong>${(s.gastos ?? 5).toFixed(1)}</strong></td>`;
+        })}
+        ${row("🛡️ Garantías", (i) => {
+          const g = i.evaluation?.guarantees || [];
+          return `<td>${g.length ? g.map((x) => `<span class="chip-guarantee">${escapeHtml(x)}</span>`).join(" ") : '<span class="muted">No especificadas</span>'}</td>`;
+        })}
+        ${row("⭐ Puntos clave", (i) => {
+          const pois = (i.evaluation?.poi_distances || []).slice(0, 3);
+          return `<td>${
+            pois.length
+              ? pois.map((p) => `<div>⭐ ${escapeHtml(p.nombre)}: <strong>${p.distance_m >= 1000 ? `${p.distance_km} km` : `${p.distance_m} m`}</strong> (~${p.walk_min} min)</div>`).join("")
+              : '<span class="muted">Sin puntos clave cargados</span>'
+          }</td>`;
+        })}
+        ${row("📝 Seguimiento", (i) => `<td>${renderFavTrackerHtml(i)}</td>`)}
+        ${row("🔗 Acciones", (i) => `
+          <td>
+            <div style="display:flex;gap:6px;flex-wrap:wrap">
+              ${i.latitude != null ? `<button type="button" class="btn btn-secondary btn-sm" data-compare-focus="${escapeHtml(i._key)}">🗺️ Ver en mapa</button>` : ""}
+              <a class="btn-link primary" href="${escapeHtml(i.url)}" target="_blank" rel="noreferrer">Abrir aviso ↗</a>
+            </div>
+          </td>
+        `)}
+      </tbody>
+    </table>
+  `;
+
+  els.compareModal.classList.add("open");
+}
+
+function closeCompareModal() {
+  els.compareModal.classList.remove("open");
+  renderCurrentListings();
 }
 
 function itemKey(item) {
@@ -1555,8 +1991,9 @@ function setMapMode(mode) {
     btn.classList.toggle("active", btn.dataset.mapMode === mode);
   }
   els.mapDetailPanel.hidden = mode !== "explore";
+  els.geoPoiTools.hidden = mode !== "poi";
   els.geoAvoidTools.hidden = mode !== "avoid";
-  els.geoMapEl.classList.toggle("drawing-mode", mode === "avoid");
+  els.geoMapEl.classList.toggle("drawing-mode", mode === "avoid" || mode === "poi");
   updateMapHint();
   renderDraftOnMap();
   if (mode === "explore") {
@@ -1565,6 +2002,10 @@ function setMapMode(mode) {
 }
 
 function updateMapHint() {
+  if (state.mapMode === "poi") {
+    els.geoMapHint.textContent = "Modo puntos clave: hacé clic en el mapa para ubicar tu trabajo, facultad o referencia deseada.";
+    return;
+  }
   if (state.mapMode === "avoid") {
     els.geoMapHint.textContent =
       state.geoMode === "circle"
@@ -1644,13 +2085,27 @@ function ensureMapInitialized() {
   window.L.control.layers({ "Calles (OSM)": osmStreets, "Satélite": esriSatellite }, null, { position: "topright" }).addTo(leafletMap);
 
   zonesLayer = window.L.layerGroup().addTo(leafletMap);
+  poisLayer = window.L.layerGroup().addTo(leafletMap);
   draftLayer = window.L.layerGroup().addTo(leafletMap);
   listingsLayer = window.L.layerGroup().addTo(leafletMap);
 
   leafletMap.on("click", (e) => {
+    if (state.mapMode === "poi") {
+      placeDraftPoi(e.latlng.lat, e.latlng.lng);
+      return;
+    }
     if (state.mapMode !== "avoid") return;
     placeDraftPoint(e.latlng.lat, e.latlng.lng);
   });
+}
+
+function placeDraftPoi(rawLat, rawLon) {
+  const lat = Number(Number(rawLat).toFixed(6));
+  const lon = Number(Number(rawLon).toFixed(6));
+  state.draftPoi = { lat, lon };
+  els.poiLat.value = String(lat);
+  els.poiLon.value = String(lon);
+  renderDraftOnMap();
 }
 
 function placeDraftPoint(rawLat, rawLon) {
@@ -1707,9 +2162,16 @@ function buildMapHoverTooltip(item) {
   if (item.condition) subParts.push(item.condition);
   else if (item.disposition) subParts.push(item.disposition);
 
+  const nearestPoi = (ev.poi_distances || [])[0];
+  const poiLine = nearestPoi
+    ? `<div class="map-tip-sub" style="color:#7c5206;font-weight:700">⭐ ${escapeHtml(nearestPoi.nombre)}: ${nearestPoi.distance_m >= 1000 ? `${nearestPoi.distance_km} km` : `${nearestPoi.distance_m} m`} (~${nearestPoi.walk_min} min)</div>`
+    : "";
+
   const footHtml = ev.in_avoid_zone
     ? `<div class="map-tip-foot danger">🚫 En zona a evitar</div>`
-    : `<div class="map-tip-foot">Clic para ver fotos, pros y acciones</div>`;
+    : ev.price_drop_uyu
+      ? `<div class="map-tip-foot" style="color:#136c3e;font-weight:700">📉 Bajó $ ${formatInt(ev.price_drop_uyu)} · Clic para detalles</div>`
+      : `<div class="map-tip-foot">Clic para ver fotos, pros y acciones</div>`;
 
   return `
     <div class="map-tip-card">
@@ -1726,6 +2188,7 @@ function buildMapHoverTooltip(item) {
           <span class="map-tip-price">${escapeHtml(mainPrice)}</span>
         </div>
         <div class="map-tip-sub">${escapeHtml(subParts.join(" · "))}</div>
+        ${poiLine}
         <div class="map-tip-bars">
           ${buildMiniScoreBar("✨ Estado", scores.estado)}
           ${buildMiniScoreBar("☀️ Luz", scores.luz)}
@@ -1742,6 +2205,7 @@ function renderMapLayers() {
   if (!leafletMap || typeof window.L === "undefined") return;
   listingsLayer.clearLayers();
   zonesLayer.clearLayers();
+  if (poisLayer) poisLayer.clearLayers();
   mapMarkersByKey = new Map();
 
   // Dibujar zonas a evitar guardadas (debajo de los pins)
@@ -1767,6 +2231,28 @@ function renderMapLayers() {
     })
       .bindTooltip(`🚫 ${p.nombre}${p.motivo ? ` — ${p.motivo}` : ""}`)
       .addTo(zonesLayer);
+  }
+
+  // Dibujar Puntos Clave (POIs) guardados con halo de 1 km caminando
+  for (const poi of state.pois) {
+    window.L.circle([poi.latitud, poi.longitud], {
+      radius: 1000,
+      color: "#c98a12",
+      weight: 1.5,
+      dashArray: "5 5",
+      fillColor: "#e5ad31",
+      fillOpacity: 0.06,
+      interactive: false,
+    }).addTo(poisLayer);
+
+    const poiIcon = window.L.divIcon({
+      className: "price-pin-icon",
+      html: `<div class="poi-pin">⭐ ${escapeHtml(poi.nombre)}</div>`,
+      iconSize: null,
+    });
+    window.L.marker([poi.latitud, poi.longitud], { icon: poiIcon, zIndexOffset: 900 })
+      .bindTooltip(`⭐ ${poi.nombre} (${poi.categoria})${poi.notas ? ` — ${poi.notas}` : ""}`)
+      .addTo(poisLayer);
   }
 
   // Dibujar pins Opción B (etiqueta con precio + color de nivel) sincronizados con filtros activos
@@ -1832,6 +2318,10 @@ function renderMapLayers() {
     });
     marker.on("click", (ev) => {
       window.L.DomEvent.stopPropagation(ev);
+      if (state.mapMode === "poi") {
+        placeDraftPoi(ev.latlng.lat, ev.latlng.lng);
+        return;
+      }
       if (state.mapMode === "avoid") {
         placeDraftPoint(ev.latlng.lat, ev.latlng.lng);
         return;
@@ -1984,6 +2474,7 @@ function renderMapDetailPanel() {
           </div>
         </div>
 
+        ${renderOpportunityBadges(ev)}
         <div class="scores-grid">
           ${renderBar("✨ Estado", scores.estado)}
           ${renderBar("☀️ Luz", scores.luz)}
@@ -1993,9 +2484,12 @@ function renderMapDetailPanel() {
           ${renderBar("📐 $/m²", scores.precio_m2)}
         </div>
 
+        ${renderPoiStripHtml(ev)}
+        ${renderGuaranteesHtml(ev)}
         ${insightsHtml ? `<div class="insights">${insightsHtml}</div>` : ""}
         ${chipsHtml}
         ${dupHtml}
+        ${vote === "fav" ? renderFavTrackerHtml(selected) : ""}
 
         <div class="card-footer">
           <div class="vote-btns">
@@ -2019,6 +2513,19 @@ function renderMapDetailPanel() {
 function renderDraftOnMap() {
   if (!draftLayer || typeof window.L === "undefined") return;
   draftLayer.clearLayers();
+
+  if (state.mapMode === "poi" && state.draftPoi) {
+    const { lat, lon } = state.draftPoi;
+    const label = els.poiName.value.trim() || "Nuevo punto";
+    const draftIcon = window.L.divIcon({
+      className: "price-pin-icon",
+      html: `<div class="poi-pin is-draft">⭐ ${escapeHtml(label)}</div>`,
+      iconSize: null,
+    });
+    window.L.marker([lat, lon], { icon: draftIcon, zIndexOffset: 950 }).addTo(draftLayer);
+    return;
+  }
+
   if (state.mapMode !== "avoid") return;
 
   if (state.geoMode === "circle" && state.draftCircle) {
@@ -2172,5 +2679,604 @@ async function handleDeleteAvoidZoneClick(event) {
   } catch (err) {
     els.geoStatus.textContent = err.message;
     els.geoStatus.className = "status-line error";
+  }
+}
+
+/* POINTS OF INTEREST (PUNTOS CLAVE) */
+async function loadPois() {
+  try {
+    const res = await fetch("/api/geo/poi");
+    if (!res.ok) return;
+    const data = await res.json();
+    state.pois = data.points || [];
+    if (els.mapPoiCount) els.mapPoiCount.textContent = formatInt(state.pois.length);
+    if (els.poiSavedCount) els.poiSavedCount.textContent = formatInt(state.pois.length);
+    renderPoisList();
+    renderMapLayers();
+  } catch {
+    // Mantiene la app operativa si el servidor aún no fue reiniciado.
+  }
+}
+
+function renderPoisList() {
+  if (!els.poiList) return;
+  els.poiList.innerHTML = state.pois.length
+    ? state.pois
+        .map(
+          (p) => `
+          <li class="geo-zone-item">
+            <div>
+              <strong>⭐ ${escapeHtml(p.nombre)}</strong>
+              <div class="geo-zone-meta">${escapeHtml(p.categoria)}${p.notas ? ` · ${escapeHtml(p.notas)}` : ""}</div>
+            </div>
+            <button type="button" class="btn btn-danger-ghost btn-sm" data-del-poi="${escapeHtml(p.nombre)}">✕</button>
+          </li>
+        `,
+        )
+        .join("")
+    : `<li class="muted">Todavía no cargaste puntos clave.</li>`;
+}
+
+async function handleSavePoi(event) {
+  event.preventDefault();
+  const nombre = els.poiName.value.trim();
+  const lat = Number(els.poiLat.value);
+  const lon = Number(els.poiLon.value);
+  if (!nombre) return;
+  if (!els.poiLat.value || !els.poiLon.value || Number.isNaN(lat) || Number.isNaN(lon)) {
+    els.poiStatus.textContent = "Hacé clic en el mapa (o ingresá latitud y longitud) primero.";
+    els.poiStatus.className = "status-line error";
+    return;
+  }
+  try {
+    const res = await fetch("/api/geo/poi", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        nombre,
+        latitud: lat,
+        longitud: lon,
+        categoria: els.poiCategory.value || "Otro",
+        notas: els.poiNotes.value.trim(),
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "No se pudo guardar el punto clave.");
+    els.poiName.value = "";
+    els.poiNotes.value = "";
+    state.draftPoi = null;
+    els.poiStatus.textContent = `Punto "${nombre}" guardado. Distancias actualizadas.`;
+    els.poiStatus.className = "status-line ok";
+    await loadPois();
+    await loadListings();
+  } catch (err) {
+    els.poiStatus.textContent = err.message;
+    els.poiStatus.className = "status-line error";
+  }
+}
+
+/* FILTER PRESETS (PERFILES DE FILTROS) */
+function loadLocalPresets() {
+  try {
+    const raw = localStorage.getItem(PRESETS_STORAGE_KEY);
+    if (raw === null) return [DEFAULT_SEED_PRESET];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [DEFAULT_SEED_PRESET];
+  }
+}
+
+function saveLocalPresets(presets) {
+  try {
+    localStorage.setItem(PRESETS_STORAGE_KEY, JSON.stringify(presets));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+async function loadFilterPresets() {
+  let loaded = null;
+  try {
+    const res = await fetch("/api/filter-presets");
+    const contentType = res.headers.get("content-type") || "";
+    if (res.ok && contentType.includes("application/json")) {
+      const data = await res.json();
+      if (Array.isArray(data.presets)) {
+        loaded = data.presets;
+      }
+    }
+  } catch {
+    // Fallback a localStorage si el servidor aún no fue reiniciado.
+  }
+  state.filterPresets = loaded !== null ? loaded : loadLocalPresets();
+  saveLocalPresets(state.filterPresets);
+  renderFilterPresetsList();
+}
+
+function renderFilterPresetsList() {
+  if (!els.filterPresetsList) return;
+  if (!state.filterPresets.length) {
+    els.filterPresetsList.innerHTML = `<span class="muted" style="font-size:12.5px">Ninguno guardado todavía</span>`;
+    return;
+  }
+  els.filterPresetsList.innerHTML = state.filterPresets
+    .map((p) => {
+      const isActive = state.activePresetName === p.name;
+      const star = p.is_default ? "⭐ " : "";
+      return `
+        <span class="preset-pill ${isActive ? "active" : ""}">
+          <button type="button" class="preset-apply-btn" data-preset-apply="${escapeHtml(p.name)}"
+                  title="${p.is_default ? "Perfil predeterminado (se aplica al abrir)" : "Aplicar perfil de filtros"}">
+            ${star}${escapeHtml(p.name)}
+          </button>
+          <button type="button" class="preset-del-btn" data-preset-del="${escapeHtml(p.name)}" title="Eliminar perfil">✕</button>
+        </span>
+      `;
+    })
+    .join("");
+}
+
+function snapshotCurrentFilters(name, isDefault) {
+  const ef = state.extraFilters;
+  return {
+    name,
+    is_default: Boolean(isDefault),
+    activePrefs: Array.from(state.activePrefs),
+    filters: {
+      tier: state.tier,
+      source: state.source,
+      neighborhood: state.neighborhood,
+      propertyType: state.propertyType,
+      bedrooms: state.bedrooms,
+      currency: state.currency,
+      maxPrice: state.maxPrice,
+      q: state.q,
+      sort: state.sort,
+      dedupe: state.dedupe,
+      hideAvoid: state.hideAvoid,
+    },
+    extraFilters: {
+      ...ef,
+      guarantees: Array.from(ef.guarantees),
+      amenities: Array.from(ef.amenities),
+    },
+  };
+}
+
+function applyFilterPreset(preset, { reload = true } = {}) {
+  const prefs = Array.isArray(preset.activePrefs) ? preset.activePrefs : [];
+  state.activePrefs = new Set(prefs);
+  for (const btn of els.prefChips.querySelectorAll(".pref-chip")) {
+    btn.classList.toggle("active", state.activePrefs.has(btn.dataset.pref));
+  }
+
+  const f = preset.filters || {};
+  state.tier = f.tier ?? "";
+  state.source = f.source ?? "";
+  state.neighborhood = f.neighborhood ?? "";
+  state.propertyType = f.propertyType ?? "";
+  state.bedrooms = f.bedrooms ?? "";
+  state.currency = f.currency ?? "";
+  state.maxPrice = f.maxPrice ?? "";
+  state.q = f.q ?? "";
+  state.sort = f.sort || "match";
+  state.dedupe = f.dedupe !== undefined ? Boolean(f.dedupe) : true;
+  state.hideAvoid = f.hideAvoid !== undefined ? Boolean(f.hideAvoid) : true;
+  state.page = 1;
+
+  els.filterQ.value = state.q;
+  els.filterSource.value = state.source;
+  els.filterNeighborhood.value = state.neighborhood;
+  els.filterType.value = state.propertyType;
+  els.filterBedrooms.value = state.bedrooms;
+  els.filterCurrency.value = state.currency;
+  els.filterMaxPrice.value = state.maxPrice;
+  els.filterSort.value = state.sort;
+  els.toggleDedupe.checked = state.dedupe;
+  els.toggleHideAvoid.checked = state.hideAvoid;
+
+  for (const tab of els.tierTabs.querySelectorAll(".tier-btn")) {
+    tab.classList.toggle("active", tab.dataset.tier === state.tier);
+  }
+
+  const rawEf = preset.extraFilters || {};
+  const ef = createEmptyExtraFilters();
+  for (const k of [
+    "minPrice",
+    "maxGc",
+    "minArea",
+    "maxArea",
+    "condition",
+    "disposition",
+    "minYear",
+    "excludeNeigh",
+    "maxPoiM",
+    "minEstado",
+    "minLuz",
+    "minMatch",
+    "minPhotos",
+  ]) {
+    ef[k] = rawEf[k] != null ? String(rawEf[k]) : "";
+  }
+  ef.guarantees = new Set(Array.isArray(rawEf.guarantees) ? rawEf.guarantees : []);
+  ef.amenities = new Set(Array.isArray(rawEf.amenities) ? rawEf.amenities : []);
+  for (const b of ["onlyNew", "onlyPriceDrop", "onlyWithGc", "noAlerts", "onlyWithCoords", "multiPortal"]) {
+    ef[b] = Boolean(rawEf[b]);
+  }
+  state.extraFilters = ef;
+
+  els.efMinPrice.value = ef.minPrice;
+  els.efMaxGc.value = ef.maxGc;
+  els.efMinArea.value = ef.minArea;
+  els.efMaxArea.value = ef.maxArea;
+  els.efCondition.value = ef.condition;
+  els.efDisposition.value = ef.disposition;
+  els.efMinYear.value = ef.minYear;
+  els.efExcludeNeigh.value = ef.excludeNeigh;
+  els.efMaxPoiM.value = ef.maxPoiM;
+  els.efMinEstado.value = ef.minEstado;
+  els.efMinLuz.value = ef.minLuz;
+  els.efMinMatch.value = ef.minMatch;
+  els.efMinPhotos.value = ef.minPhotos;
+  els.efOnlyNew.checked = ef.onlyNew;
+  els.efOnlyPriceDrop.checked = ef.onlyPriceDrop;
+  els.efOnlyWithGc.checked = ef.onlyWithGc;
+  els.efNoAlerts.checked = ef.noAlerts;
+  els.efOnlyWithCoords.checked = ef.onlyWithCoords;
+  els.efMultiPortal.checked = ef.multiPortal;
+
+  for (const btn of els.efGuarantees.querySelectorAll("button[data-guarantee]")) {
+    btn.classList.toggle("active", ef.guarantees.has(btn.dataset.guarantee));
+  }
+  for (const btn of els.efAmenities.querySelectorAll("button[data-amenity]")) {
+    btn.classList.toggle("active", ef.amenities.has(btn.dataset.amenity));
+  }
+
+  state.activePresetName = preset.name;
+  updateExtraFiltersBadge();
+  renderFilterPresetsList();
+  if (reload) {
+    loadListings();
+  }
+}
+
+async function handleSaveFilterPreset(event) {
+  event.preventDefault();
+  const name = els.presetNameInput.value.trim();
+  if (!name) return;
+  const isDefault = els.presetDefaultCheck.checked;
+  const preset = snapshotCurrentFilters(name, isDefault);
+
+  // Actualizar estado local inmediatamente
+  if (isDefault) {
+    for (const p of state.filterPresets) p.is_default = false;
+  }
+  state.filterPresets = state.filterPresets.filter((p) => p.name.toLowerCase() !== name.toLowerCase());
+  state.filterPresets.push(preset);
+  state.activePresetName = name;
+  saveLocalPresets(state.filterPresets);
+  els.savePresetForm.hidden = true;
+  renderFilterPresetsList();
+
+  // Persistir también en configs/filter_presets.json si el servidor tiene la ruta activa
+  try {
+    const res = await fetch("/api/filter-presets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(preset),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.presets)) {
+        state.filterPresets = data.presets;
+        saveLocalPresets(state.filterPresets);
+        renderFilterPresetsList();
+      }
+    }
+  } catch {
+    // Ya quedó guardado en localStorage.
+  }
+}
+
+async function handlePresetBarClick(event) {
+  const applyBtn = event.target.closest("button[data-preset-apply]");
+  if (applyBtn) {
+    const name = applyBtn.dataset.presetApply;
+    const found = state.filterPresets.find((p) => p.name === name);
+    if (found) applyFilterPreset(found, { reload: true });
+    return;
+  }
+
+  const delBtn = event.target.closest("button[data-preset-del]");
+  if (!delBtn) return;
+  const name = delBtn.dataset.presetDel;
+  state.filterPresets = state.filterPresets.filter((p) => p.name !== name);
+  if (state.activePresetName === name) state.activePresetName = null;
+  saveLocalPresets(state.filterPresets);
+  renderFilterPresetsList();
+
+  try {
+    await fetch("/api/filter-presets/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+  } catch {
+    // Ya fue eliminado de localStorage.
+  }
+}
+
+async function handleDeletePoiClick(event) {
+  const btn = event.target.closest("button[data-del-poi]");
+  if (!btn) return;
+  const nombre = btn.dataset.delPoi;
+  try {
+    const res = await fetch("/api/geo/poi/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ nombre }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "No se pudo eliminar el punto clave.");
+    els.poiStatus.textContent = `Punto "${nombre}" eliminado.`;
+    els.poiStatus.className = "status-line ok";
+    await loadPois();
+    await loadListings();
+  } catch (err) {
+    els.poiStatus.textContent = err.message;
+    els.poiStatus.className = "status-line error";
+  }
+}
+
+/* FILTER PRESETS (PERFILES DE FILTROS) */
+function loadLocalPresets() {
+  try {
+    const raw = localStorage.getItem(PRESETS_STORAGE_KEY);
+    if (raw === null) return [DEFAULT_SEED_PRESET];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch {
+    return [DEFAULT_SEED_PRESET];
+  }
+}
+
+function saveLocalPresets(presets) {
+  try {
+    localStorage.setItem(PRESETS_STORAGE_KEY, JSON.stringify(presets));
+  } catch {
+    // Ignore storage quota errors.
+  }
+}
+
+async function loadFilterPresets() {
+  let loaded = null;
+  try {
+    const res = await fetch("/api/filter-presets");
+    const contentType = res.headers.get("content-type") || "";
+    if (res.ok && contentType.includes("application/json")) {
+      const data = await res.json();
+      if (Array.isArray(data.presets)) {
+        loaded = data.presets;
+      }
+    }
+  } catch {
+    // Fallback a localStorage si el servidor aún no fue reiniciado.
+  }
+  state.filterPresets = loaded !== null ? loaded : loadLocalPresets();
+  saveLocalPresets(state.filterPresets);
+  renderFilterPresetsList();
+}
+
+function renderFilterPresetsList() {
+  if (!els.filterPresetsList) return;
+  if (!state.filterPresets.length) {
+    els.filterPresetsList.innerHTML = `<span class="muted" style="font-size:12.5px">Ninguno guardado todavía</span>`;
+    return;
+  }
+  els.filterPresetsList.innerHTML = state.filterPresets
+    .map((p) => {
+      const isActive = state.activePresetName === p.name;
+      const star = p.is_default ? "⭐ " : "";
+      return `
+        <span class="preset-pill ${isActive ? "active" : ""}">
+          <button type="button" class="preset-apply-btn" data-preset-apply="${escapeHtml(p.name)}"
+                  title="${p.is_default ? "Perfil predeterminado (se aplica al abrir)" : "Aplicar perfil de filtros"}">
+            ${star}${escapeHtml(p.name)}
+          </button>
+          <button type="button" class="preset-del-btn" data-preset-del="${escapeHtml(p.name)}" title="Eliminar perfil">✕</button>
+        </span>
+      `;
+    })
+    .join("");
+}
+
+function snapshotCurrentFilters(name, isDefault) {
+  const ef = state.extraFilters;
+  return {
+    name,
+    is_default: Boolean(isDefault),
+    activePrefs: Array.from(state.activePrefs),
+    filters: {
+      tier: state.tier,
+      source: state.source,
+      neighborhood: state.neighborhood,
+      propertyType: state.propertyType,
+      bedrooms: state.bedrooms,
+      currency: state.currency,
+      maxPrice: state.maxPrice,
+      q: state.q,
+      sort: state.sort,
+      dedupe: state.dedupe,
+      hideAvoid: state.hideAvoid,
+    },
+    extraFilters: {
+      ...ef,
+      guarantees: Array.from(ef.guarantees),
+      amenities: Array.from(ef.amenities),
+    },
+  };
+}
+
+function applyFilterPreset(preset, { reload = true } = {}) {
+  const prefs = Array.isArray(preset.activePrefs) ? preset.activePrefs : [];
+  state.activePrefs = new Set(prefs);
+  for (const btn of els.prefChips.querySelectorAll(".pref-chip")) {
+    btn.classList.toggle("active", state.activePrefs.has(btn.dataset.pref));
+  }
+
+  const f = preset.filters || {};
+  state.tier = f.tier ?? "";
+  state.source = f.source ?? "";
+  state.neighborhood = f.neighborhood ?? "";
+  state.propertyType = f.propertyType ?? "";
+  state.bedrooms = f.bedrooms ?? "";
+  state.currency = f.currency ?? "";
+  state.maxPrice = f.maxPrice ?? "";
+  state.q = f.q ?? "";
+  state.sort = f.sort || "match";
+  state.dedupe = f.dedupe !== undefined ? Boolean(f.dedupe) : true;
+  state.hideAvoid = f.hideAvoid !== undefined ? Boolean(f.hideAvoid) : true;
+  state.page = 1;
+
+  els.filterQ.value = state.q;
+  els.filterSource.value = state.source;
+  els.filterNeighborhood.value = state.neighborhood;
+  els.filterType.value = state.propertyType;
+  els.filterBedrooms.value = state.bedrooms;
+  els.filterCurrency.value = state.currency;
+  els.filterMaxPrice.value = state.maxPrice;
+  els.filterSort.value = state.sort;
+  els.toggleDedupe.checked = state.dedupe;
+  els.toggleHideAvoid.checked = state.hideAvoid;
+
+  for (const tab of els.tierTabs.querySelectorAll(".tier-btn")) {
+    tab.classList.toggle("active", tab.dataset.tier === state.tier);
+  }
+
+  const rawEf = preset.extraFilters || {};
+  const ef = createEmptyExtraFilters();
+  for (const k of [
+    "minPrice",
+    "maxGc",
+    "minArea",
+    "maxArea",
+    "condition",
+    "disposition",
+    "minYear",
+    "excludeNeigh",
+    "maxPoiM",
+    "minEstado",
+    "minLuz",
+    "minMatch",
+    "minPhotos",
+  ]) {
+    ef[k] = rawEf[k] != null ? String(rawEf[k]) : "";
+  }
+  ef.guarantees = new Set(Array.isArray(rawEf.guarantees) ? rawEf.guarantees : []);
+  ef.amenities = new Set(Array.isArray(rawEf.amenities) ? rawEf.amenities : []);
+  for (const b of ["onlyNew", "onlyPriceDrop", "onlyWithGc", "noAlerts", "onlyWithCoords", "multiPortal"]) {
+    ef[b] = Boolean(rawEf[b]);
+  }
+  state.extraFilters = ef;
+
+  els.efMinPrice.value = ef.minPrice;
+  els.efMaxGc.value = ef.maxGc;
+  els.efMinArea.value = ef.minArea;
+  els.efMaxArea.value = ef.maxArea;
+  els.efCondition.value = ef.condition;
+  els.efDisposition.value = ef.disposition;
+  els.efMinYear.value = ef.minYear;
+  els.efExcludeNeigh.value = ef.excludeNeigh;
+  els.efMaxPoiM.value = ef.maxPoiM;
+  els.efMinEstado.value = ef.minEstado;
+  els.efMinLuz.value = ef.minLuz;
+  els.efMinMatch.value = ef.minMatch;
+  els.efMinPhotos.value = ef.minPhotos;
+  els.efOnlyNew.checked = ef.onlyNew;
+  els.efOnlyPriceDrop.checked = ef.onlyPriceDrop;
+  els.efOnlyWithGc.checked = ef.onlyWithGc;
+  els.efNoAlerts.checked = ef.noAlerts;
+  els.efOnlyWithCoords.checked = ef.onlyWithCoords;
+  els.efMultiPortal.checked = ef.multiPortal;
+
+  for (const btn of els.efGuarantees.querySelectorAll("button[data-guarantee]")) {
+    btn.classList.toggle("active", ef.guarantees.has(btn.dataset.guarantee));
+  }
+  for (const btn of els.efAmenities.querySelectorAll("button[data-amenity]")) {
+    btn.classList.toggle("active", ef.amenities.has(btn.dataset.amenity));
+  }
+
+  state.activePresetName = preset.name;
+  updateExtraFiltersBadge();
+  renderFilterPresetsList();
+  if (reload) {
+    loadListings();
+  }
+}
+
+async function handleSaveFilterPreset(event) {
+  event.preventDefault();
+  const name = els.presetNameInput.value.trim();
+  if (!name) return;
+  const isDefault = els.presetDefaultCheck.checked;
+  const preset = snapshotCurrentFilters(name, isDefault);
+
+  // Actualizar estado local inmediatamente
+  if (isDefault) {
+    for (const p of state.filterPresets) p.is_default = false;
+  }
+  state.filterPresets = state.filterPresets.filter((p) => p.name.toLowerCase() !== name.toLowerCase());
+  state.filterPresets.push(preset);
+  state.activePresetName = name;
+  saveLocalPresets(state.filterPresets);
+  els.savePresetForm.hidden = true;
+  renderFilterPresetsList();
+
+  // Persistir también en configs/filter_presets.json si el servidor tiene la ruta activa
+  try {
+    const res = await fetch("/api/filter-presets", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify(preset),
+    });
+    if (res.ok) {
+      const data = await res.json();
+      if (Array.isArray(data.presets)) {
+        state.filterPresets = data.presets;
+        saveLocalPresets(state.filterPresets);
+        renderFilterPresetsList();
+      }
+    }
+  } catch {
+    // Ya quedó guardado en localStorage.
+  }
+}
+
+async function handlePresetBarClick(event) {
+  const applyBtn = event.target.closest("button[data-preset-apply]");
+  if (applyBtn) {
+    const name = applyBtn.dataset.presetApply;
+    const found = state.filterPresets.find((p) => p.name === name);
+    if (found) applyFilterPreset(found, { reload: true });
+    return;
+  }
+
+  const delBtn = event.target.closest("button[data-preset-del]");
+  if (!delBtn) return;
+  const name = delBtn.dataset.presetDel;
+  state.filterPresets = state.filterPresets.filter((p) => p.name !== name);
+  if (state.activePresetName === name) state.activePresetName = null;
+  saveLocalPresets(state.filterPresets);
+  renderFilterPresetsList();
+
+  try {
+    await fetch("/api/filter-presets/delete", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ name }),
+    });
+  } catch {
+    // Ya fue eliminado de localStorage.
   }
 }

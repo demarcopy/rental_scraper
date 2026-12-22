@@ -11,6 +11,7 @@ from typing import Any
 
 AVOID_CSV_REL = Path("configs") / "geo" / "zonas_evitar.csv"
 AVOID_GEOJSON_REL = Path("configs") / "geo" / "zonas_evitar.geojson"
+POI_CSV_REL = Path("configs") / "geo" / "puntos_interes.csv"
 
 
 @dataclass(slots=True)
@@ -315,6 +316,139 @@ class AvoidZonesStore:
                         if rings:
                             polygons.append(AvoidPolygon(nombre=nombre, rings=rings, peso=peso, motivo=motivo))
         return polygons
+
+
+@dataclass(slots=True)
+class PointOfInterest:
+    """Punto de referencia deseado (trabajo, estudio, rambla, transporte)."""
+
+    nombre: str
+    latitud: float
+    longitud: float
+    categoria: str = "Otro"
+    notas: str = ""
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "nombre": self.nombre,
+            "latitud": self.latitud,
+            "longitud": self.longitud,
+            "categoria": self.categoria,
+            "notas": self.notas,
+        }
+
+
+class PointsOfInterestStore:
+    """Carga, guarda y calcula distancias a puntos de interés desde `configs/geo/puntos_interes.csv`."""
+
+    def __init__(self, project_root: Path) -> None:
+        self.project_root = Path(project_root)
+        self.csv_path = self.project_root / POI_CSV_REL
+
+    def load_all(self) -> list[PointOfInterest]:
+        if not self.csv_path.exists():
+            return []
+        out: list[PointOfInterest] = []
+        with self.csv_path.open("r", encoding="utf-8", newline="") as fh:
+            reader = csv.DictReader(fh)
+            for row in reader:
+                nombre = str(row.get("nombre") or "").strip()
+                if not nombre:
+                    continue
+                try:
+                    lat = float(row["latitud"])
+                    lon = float(row["longitud"])
+                except (KeyError, TypeError, ValueError):
+                    continue
+                categoria = str(row.get("categoria") or "Otro").strip() or "Otro"
+                notas = str(row.get("notas") or "").strip()
+                out.append(PointOfInterest(nombre=nombre, latitud=lat, longitud=lon, categoria=categoria, notas=notas))
+        return out
+
+    def list_payload(self) -> dict[str, Any]:
+        pois = self.load_all()
+        return {
+            "csv_path": str(self.csv_path),
+            "points": [p.to_dict() for p in pois],
+            "total": len(pois),
+        }
+
+    def add_point(self, poi: PointOfInterest) -> None:
+        nombre = poi.nombre.strip()
+        if not nombre:
+            raise ValueError("El nombre del punto clave no puede estar vacío.")
+        if not (-90.0 <= poi.latitud <= 90.0 and -180.0 <= poi.longitud <= 180.0):
+            raise ValueError("Coordenadas fuera de rango.")
+
+        pois = [p for p in self.load_all() if p.nombre.lower() != nombre.lower()]
+        pois.append(
+            PointOfInterest(
+                nombre=nombre,
+                latitud=round(float(poi.latitud), 6),
+                longitud=round(float(poi.longitud), 6),
+                categoria=(poi.categoria or "Otro").strip() or "Otro",
+                notas=poi.notas.strip(),
+            )
+        )
+        self._save_all(pois)
+
+    def delete_point(self, nombre: str) -> bool:
+        target = nombre.strip().lower()
+        pois = self.load_all()
+        kept = [p for p in pois if p.nombre.lower() != target]
+        if len(kept) == len(pois):
+            return False
+        self._save_all(kept)
+        return True
+
+    def compute_distances(
+        self,
+        latitude: float | None,
+        longitude: float | None,
+        *,
+        pois: list[PointOfInterest] | None = None,
+    ) -> list[dict[str, Any]]:
+        """Calcula distancia en metros y tiempo estimado caminando a cada punto clave."""
+        if latitude is None or longitude is None:
+            return []
+        points = self.load_all() if pois is None else pois
+        if not points:
+            return []
+
+        lat = float(latitude)
+        lon = float(longitude)
+        results: list[dict[str, Any]] = []
+        for p in points:
+            dist = haversine_meters(lat, lon, p.latitud, p.longitud)
+            # Factor urbano 1.25 sobre distancia lineal a ~4.7 km/h (78 m/min)
+            walk_min = max(1, int(round((dist * 1.25) / 78.0)))
+            results.append(
+                {
+                    "nombre": p.nombre,
+                    "categoria": p.categoria,
+                    "distance_m": int(round(dist)),
+                    "distance_km": round(dist / 1000.0, 2),
+                    "walk_min": walk_min,
+                }
+            )
+        results.sort(key=lambda r: r["distance_m"])
+        return results
+
+    def _save_all(self, pois: list[PointOfInterest]) -> None:
+        self.csv_path.parent.mkdir(parents=True, exist_ok=True)
+        with self.csv_path.open("w", encoding="utf-8", newline="") as fh:
+            writer = csv.DictWriter(fh, fieldnames=["nombre", "latitud", "longitud", "categoria", "notas"])
+            writer.writeheader()
+            for p in pois:
+                writer.writerow(
+                    {
+                        "nombre": p.nombre,
+                        "latitud": p.latitud,
+                        "longitud": p.longitud,
+                        "categoria": p.categoria,
+                        "notas": p.notas,
+                    }
+                )
 
 
 def _convert_polygon_coords(coords: list[Any]) -> list[list[tuple[float, float]]]:

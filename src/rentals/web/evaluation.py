@@ -3,10 +3,11 @@
 from __future__ import annotations
 
 import re
+from datetime import datetime, timezone
 from statistics import median
 from typing import Any
 
-from rentals.core.geo import AvoidCircle, AvoidPolygon, AvoidZonesStore
+from rentals.core.geo import AvoidCircle, AvoidPolygon, AvoidZonesStore, PointOfInterest, PointsOfInterestStore
 from rentals.core.models import normalize_text
 
 USD_TO_UYU = 40.0
@@ -24,6 +25,19 @@ AMENITY_PATTERNS: dict[str, tuple[str, str]] = {
     "patio": ("Patio", r"\bpatio\b"),
     "gym": ("Gimnasio", r"\b(?:gimnasio|gym)\b"),
 }
+
+GUARANTEE_PATTERNS: list[tuple[str, str]] = [
+    ("ANDA", r"\banda\b"),
+    ("CGN", r"\bcgn\b|contaduria(?:\s+general)?"),
+    ("Porto", r"\bporto\b|porto\s+seguro"),
+    ("Sura", r"\bsura\b"),
+    ("Mapfre", r"\bmapfre\b"),
+    ("Sancor", r"\bsancor\b"),
+    ("Fideciu", r"\bfideciu\b"),
+    ("BHU / Depósito", r"\bbhu\b|deposito\s+(?:en\s+)?bhu|deposito\s+bancario|garantia\s+de\s+deposito"),
+    ("Propiedad", r"garantia\s+(?:de\s+)?propiedad|garantia\s+propietaria|propiedad\s+en\s+montevideo"),
+    ("Aseguradoras", r"\baseguradora[s]?\b|compania[s]?\s+de\s+seguro[s]?"),
+]
 
 POSITIVE_CONDITION_PATTERNS: list[tuple[str, str, float]] = [
     ("A estrenar", r"\ba estrenar\b", 1.8),
@@ -52,8 +66,11 @@ def evaluate_listings(
     items: list[dict[str, Any]],
     *,
     avoid_store: AvoidZonesStore | None = None,
+    poi_store: PointsOfInterestStore | None = None,
+    price_history: dict[tuple[str, str], dict[str, Any]] | None = None,
+    now: datetime | None = None,
 ) -> list[dict[str, Any]]:
-    """Enriquece cada aviso con costo normalizado, puntajes 0–10, nivel, zonas a evitar y pros/alertas."""
+    """Enriquece cada aviso con costo normalizado, puntajes 0–10, garantías, oportunidades, POIs y zonas a evitar."""
     if not items:
         return []
 
@@ -61,6 +78,10 @@ def evaluate_listings(
     polygons: list[AvoidPolygon] = []
     if avoid_store is not None:
         circles, polygons = avoid_store.load_all()
+
+    pois: list[PointOfInterest] = poi_store.load_all() if poi_store is not None else []
+    now_utc = now or datetime.now(timezone.utc)
+    history_map = price_history or {}
 
     enriched = [_compute_economics(item) for item in items]
 
@@ -129,7 +150,25 @@ def evaluate_listings(
             else []
         )
 
-        evaluation = _score_listing(row, eco, med_total, med_m2, med_scope, avoid_hits=avoid_hits)
+        poi_distances = (
+            poi_store.compute_distances(row.get("latitude"), row.get("longitude"), pois=pois)
+            if poi_store is not None and pois
+            else []
+        )
+
+        hist = _resolve_cluster_price_history(row, history_map)
+
+        evaluation = _score_listing(
+            row,
+            eco,
+            med_total,
+            med_m2,
+            med_scope,
+            avoid_hits=avoid_hits,
+            poi_distances=poi_distances,
+            price_hist=hist,
+            now_utc=now_utc,
+        )
         output.append({**row, "evaluation": evaluation})
 
     return output
@@ -173,6 +212,9 @@ def _score_listing(
     med_scope: str | None,
     *,
     avoid_hits: list[Any] | None = None,
+    poi_distances: list[dict[str, Any]] | None = None,
+    price_hist: dict[str, Any] | None = None,
+    now_utc: datetime | None = None,
 ) -> dict[str, Any]:
     haystack = _build_haystack(item)
 
@@ -285,6 +327,23 @@ def _score_listing(
     if not has_photos:
         alerts.append("Sin fotos en el aviso (difícil evaluar estado)")
 
+    # Garantías aceptadas en Uruguay
+    detected_guarantees = _detect_guarantees(item, haystack)
+
+    # Oportunidades: novedad (<= 48h) y baja de precio desde snapshots
+    hours_since = _hours_since_iso(item.get("first_seen_at"), now_utc or datetime.now(timezone.utc))
+    is_new = hours_since is not None and hours_since <= 48.0
+
+    hist = price_hist or {}
+    price_drop_uyu = hist.get("price_drop_uyu")
+    price_drop_pct = hist.get("price_drop_pct")
+    if price_drop_uyu and price_drop_uyu > 0:
+        pct_str = f" (-{price_drop_pct:.0f}%)" if price_drop_pct else ""
+        pros.insert(0, f"📉 Bajó $ {int(price_drop_uyu):,}{pct_str}".replace(",", "."))
+
+    pois_list = poi_distances or []
+    nearest_poi = pois_list[0] if pois_list else None
+
     traits = {
         "good_condition": score_condition,
         "bright": score_light,
@@ -320,6 +379,17 @@ def _score_listing(
         },
         "traits": traits,
         "detected_amenities": detected_labels,
+        "guarantees": detected_guarantees,
+        "is_new": is_new,
+        "hours_since_first_seen": round(hours_since, 1) if hours_since is not None else None,
+        "price_drop_uyu": price_drop_uyu,
+        "price_drop_pct": price_drop_pct,
+        "previous_price_amount": hist.get("previous_price_amount"),
+        "snapshots_count": int(hist.get("snapshots_count") or 1),
+        "poi_distances": pois_list,
+        "nearest_poi_m": nearest_poi["distance_m"] if nearest_poi else None,
+        "nearest_poi_walk_min": nearest_poi["walk_min"] if nearest_poi else None,
+        "nearest_poi_name": nearest_poi["nombre"] if nearest_poi else None,
         "in_avoid_zone": bool(hits),
         "avoid_penalty": round(avoid_penalty, 2),
         "avoid_zones": [h.to_dict() for h in hits],
@@ -456,6 +526,53 @@ def _detect_amenities(haystack: str) -> tuple[set[str], list[str]]:
             keys.add(key)
             labels.append(label)
     return keys, labels
+
+
+def _detect_guarantees(item: dict[str, Any], haystack: str) -> list[str]:
+    raw_guarantees = item.get("guarantees") or []
+    blob = haystack
+    if raw_guarantees:
+        blob = f"{blob} {normalize_text(' '.join(str(g) for g in raw_guarantees))}"
+    found: list[str] = []
+    for label, pattern in GUARANTEE_PATTERNS:
+        if re.search(pattern, blob):
+            found.append(label)
+    return found
+
+
+def _resolve_cluster_price_history(
+    item: dict[str, Any],
+    history_map: dict[tuple[str, str], dict[str, Any]],
+) -> dict[str, Any]:
+    keys: list[tuple[str, str]] = []
+    if item.get("source") and item.get("external_id"):
+        keys.append((str(item["source"]).lower(), str(item["external_id"])))
+    for dup in item.get("duplicates") or []:
+        if dup.get("source") and dup.get("external_id"):
+            keys.append((str(dup["source"]).lower(), str(dup["external_id"])))
+
+    best: dict[str, Any] = {}
+    for k in keys:
+        h = history_map.get(k)
+        if not h:
+            continue
+        if not best or (h.get("price_drop_uyu") or 0) > (best.get("price_drop_uyu") or 0):
+            best = h
+    return best
+
+
+def _hours_since_iso(iso_str: Any, now_utc: datetime) -> float | None:
+    if not iso_str:
+        return None
+    try:
+        raw = str(iso_str).strip().replace("Z", "+00:00")
+        dt = datetime.fromisoformat(raw)
+        if dt.tzinfo is None:
+            dt = dt.replace(tzinfo=timezone.utc)
+        delta = (now_utc - dt.astimezone(timezone.utc)).total_seconds() / 3600.0
+        return max(0.0, delta)
+    except ValueError:
+        return None
 
 
 def _tier_from_score(score_pct: int) -> tuple[str, str, str]:
