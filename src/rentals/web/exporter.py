@@ -517,6 +517,14 @@ class AIReviewsStore:
     def clear_all(self) -> None:
         self._save({})
 
+    def upsert_reviews(self, updates: dict[str, dict[str, Any]]) -> dict[str, dict[str, Any]]:
+        current = self.load_all()
+        for key, review in updates.items():
+            if key and isinstance(review, dict):
+                current[key] = review
+        self._save(current)
+        return current
+
     def _save(self, reviews: dict[str, dict[str, Any]]) -> None:
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.write_text(json.dumps({"reviews": reviews}, ensure_ascii=False, indent=2), encoding="utf-8")

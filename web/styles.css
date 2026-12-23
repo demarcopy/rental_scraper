@@ -1693,6 +1693,43 @@ select:focus {
   font-size: 11.5px;
 }
 
+.ai-subscores {
+  font-size: 11px;
+  color: #4338ca;
+  font-weight: 700;
+}
+
+.ai-status-banner {
+  border-radius: 11px;
+  padding: 10px 13px;
+  font-size: 12.5px;
+  border: 1px solid var(--border);
+  background: var(--surface-soft);
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.ai-status-banner.ok {
+  background: var(--green-soft);
+  border-color: #a7dfbf;
+  color: #14532d;
+}
+
+.ai-status-banner.warn {
+  background: var(--amber-soft);
+  border-color: #f3d098;
+  color: #7c2d12;
+}
+
+.ai-status-banner code {
+  background: rgba(16, 36, 56, 0.08);
+  padding: 1px 6px;
+  border-radius: 5px;
+}
+
 .export-card {
   background: var(--surface);
   border-radius: 18px;

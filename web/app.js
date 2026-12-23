@@ -3,6 +3,13 @@ const VOTES_STORAGE_KEY = "montevideo_rentals_votes_v2";
 const NOTES_STORAGE_KEY = "montevideo_rentals_notes_v1";
 const PRESETS_STORAGE_KEY = "montevideo_rentals_filter_presets_v1";
 const FAV_LISTS_STORAGE_KEY = "montevideo_rentals_fav_lists_v1";
+const AI_CRITERIA_STORAGE_KEY = "montevideo_rentals_ai_criteria_v1";
+const DEFAULT_AI_CRITERIA =
+  "Evaluá exigente para vivir cómodo en Montevideo:\n" +
+  "1) Cocina y baño: ¿modernos/reciclados o viejos/gastados? (valorá buena mesada, muebles, mampara en ducha).\n" +
+  "2) Luminosidad real: ¿entra luz natural de verdad por ventanas amplias o se ve interior/oscuro/pozo de aire?\n" +
+  "3) Estado general y amplitud: pintura, pisos, aberturas, distribución real (espacio cómodo para cama y escritorio).\n" +
+  "4) Red flags visuales: humedad, cables a la vista, baño/cocina de época sin reciclar, fotos engañosas o solo renders.";
 const DEFAULT_FAV_LISTS = ["Favoritas", "Para visitar", "Finalistas"];
 
 const DEFAULT_SEED_PRESET = {
@@ -93,6 +100,7 @@ const state = {
   exploreFavList: "", // "" = todas (Paso 3 cuando tier === "favs")
   filterPresets: [],
   activePresetName: null,
+  aiStatus: { configured: false, model: "gemini-2.5-flash", key_source: null, default_criteria: DEFAULT_AI_CRITERIA },
   extraFilters: createEmptyExtraFilters(),
 };
 
@@ -308,8 +316,16 @@ const els = {
   exportAiPanel: document.querySelector("#export-ai-panel"),
   exportTabs: document.querySelector("#export-tabs"),
   aiReviewsCount: document.querySelector("#ai-reviews-count"),
+  exportTabAudit: document.querySelector("#export-tab-audit"),
   exportTabExport: document.querySelector("#export-tab-export"),
   exportTabImport: document.querySelector("#export-tab-import"),
+  aiStatusBanner: document.querySelector("#ai-status-banner"),
+  aiCriteriaInput: document.querySelector("#ai-criteria-input"),
+  aiResetCriteriaBtn: document.querySelector("#ai-reset-criteria-btn"),
+  aiSkipExisting: document.querySelector("#ai-skip-existing"),
+  aiMaxPhotos: document.querySelector("#ai-max-photos"),
+  runAiAuditBtn: document.querySelector("#run-ai-audit-btn"),
+  aiAuditStatus: document.querySelector("#ai-audit-status"),
   expLabelFavList: document.querySelector("#exp-label-fav-list"),
   expCountFavList: document.querySelector("#exp-count-fav-list"),
   expCountFavs: document.querySelector("#exp-count-favs"),
@@ -337,7 +353,7 @@ async function init() {
   setViewMode(state.viewMode, { initOnly: true });
   setSetupMode(state.setupMode);
   await loadConfig();
-  await Promise.all([loadAvoidZones(), loadPois(), loadFilterPresets()]);
+  await Promise.all([loadAvoidZones(), loadPois(), loadFilterPresets(), loadAiStatus()]);
   const defaultPreset = state.filterPresets.find((p) => p.is_default);
   if (defaultPreset) {
     applyFilterPreset(defaultPreset, { reload: false });
@@ -831,8 +847,18 @@ function bindEvents() {
     for (const b of els.exportTabs.querySelectorAll("button[data-export-tab]")) {
       b.classList.toggle("active", b === btn);
     }
+    els.exportTabAudit.hidden = tab !== "audit";
     els.exportTabExport.hidden = tab !== "export";
     els.exportTabImport.hidden = tab !== "import";
+  });
+  els.runAiAuditBtn.addEventListener("click", handleRunAiAudit);
+  els.aiCriteriaInput.addEventListener("input", () => {
+    localStorage.setItem(AI_CRITERIA_STORAGE_KEY, els.aiCriteriaInput.value);
+  });
+  els.aiResetCriteriaBtn.addEventListener("click", () => {
+    const def = state.aiStatus.default_criteria || "";
+    els.aiCriteriaInput.value = def;
+    localStorage.setItem(AI_CRITERIA_STORAGE_KEY, def);
   });
   els.runExportBtn.addEventListener("click", handleRunExport);
   els.importAiBtn.addEventListener("click", handleImportAiReviews);
@@ -1747,6 +1773,10 @@ function renderAiReviewHtml(item) {
   if (!ai || ai.visual_score == null) return "";
   const rec = String(ai.recommendation || "").toLowerCase();
   const recLabel = rec === "visitar" ? "✅ Visitar" : rec === "descartar" ? "✕ Descartar" : "⚖️ Duda";
+  const subParts = [];
+  if (ai.kitchen_bath != null) subParts.push(`Cocina/Baño ${Number(ai.kitchen_bath).toFixed(1)}`);
+  if (ai.natural_light != null) subParts.push(`Luz real ${Number(ai.natural_light).toFixed(1)}`);
+  if (ai.condition_visual != null) subParts.push(`Estado ${Number(ai.condition_visual).toFixed(1)}`);
   const flags = (ai.red_flags || [])
     .slice(0, 3)
     .map((f) => `<div class="ai-red-flags">⚠ ${escapeHtml(f)}</div>`)
@@ -1757,6 +1787,7 @@ function renderAiReviewHtml(item) {
         <strong>🤖 Visual IA: ${Number(ai.visual_score).toFixed(1)}/10</strong>
         <span class="ai-rec-pill ${escapeHtml(rec || "duda")}">${recLabel}</span>
       </div>
+      ${subParts.length ? `<div class="ai-subscores">${escapeHtml(subParts.join(" · "))}</div>` : ""}
       ${ai.verdict ? `<div>${escapeHtml(ai.verdict)}</div>` : ""}
       ${flags}
     </div>
@@ -3571,11 +3602,61 @@ async function handlePresetBarClick(event) {
   }
 }
 
-/* EXPORT SHORTLIST & AI VISUAL REVIEWS (INLINE EN PASO 4) */
-async function handleRunExport() {
+/* EXPORT SHORTLIST & INTEGRATED GEMINI AI AUDIT (INLINE EN PASO 4) */
+async function loadAiStatus() {
+  const applyCriteriaAndBanner = () => {
+    const savedCriteria = localStorage.getItem(AI_CRITERIA_STORAGE_KEY);
+    if (els.aiCriteriaInput) {
+      els.aiCriteriaInput.value =
+        savedCriteria !== null ? savedCriteria : state.aiStatus.default_criteria || DEFAULT_AI_CRITERIA;
+    }
+    renderAiStatusBanner();
+  };
+
+  try {
+    const res = await fetch("/api/ai-reviews/status");
+    const ctype = res.headers.get("content-type") || "";
+    if (res.ok && ctype.includes("application/json")) {
+      const data = await res.json();
+      state.aiStatus = {
+        ...data,
+        default_criteria: data.default_criteria || DEFAULT_AI_CRITERIA,
+      };
+    }
+  } catch {
+    // Usar estado por defecto si el servidor aún no tiene la ruta.
+  } finally {
+    applyCriteriaAndBanner();
+  }
+}
+
+function renderAiStatusBanner() {
+  if (!els.aiStatusBanner) return;
+  const st = state.aiStatus || {};
+  if (st.configured) {
+    els.aiStatusBanner.className = "ai-status-banner ok";
+    els.aiStatusBanner.innerHTML = `
+      <div>
+        <strong>🟢 Gemini Vision listo</strong> · Modelo: <code>${escapeHtml(st.model || "gemini-2.5-flash")}</code>
+        ${st.key_source ? ` · Clave detectada desde <code>${escapeHtml(st.key_source)}</code>` : ""}
+      </div>
+    `;
+    if (els.runAiAuditBtn) els.runAiAuditBtn.disabled = false;
+  } else {
+    els.aiStatusBanner.className = "ai-status-banner warn";
+    els.aiStatusBanner.innerHTML = `
+      <div>
+        <strong>🟠 Falta configurar <code>GEMINI_API_KEY</code></strong><br/>
+        Agregala en <code>.env</code> (en la raíz del proyecto) o en <code>.venv\\Scripts\\Activate.ps1</code> como <code>$env:GEMINI_API_KEY="tu-key"</code> y reiniciá el servidor.
+      </div>
+    `;
+    if (els.runAiAuditBtn) els.runAiAuditBtn.disabled = true;
+  }
+}
+
+function getSelectedScopeItems(maxFiltered = 45) {
   const checked = els.exportAiPanel.querySelector('input[name="export-scope"]:checked');
   const scope = checked ? checked.value : "fav_list";
-
   const allFavs = getSortedPreparedItems().filter((i) => state.votes[i._key] === "fav");
   const items =
     scope === "fav_list"
@@ -3584,7 +3665,59 @@ async function handleRunExport() {
         : allFavs
       : scope === "favs"
         ? allFavs
-        : (state.lastFilteredItems || []).slice(0, 45);
+        : (state.lastFilteredItems || []).slice(0, maxFiltered);
+  return { scope, items };
+}
+
+async function handleRunAiAudit() {
+  const { scope, items } = getSelectedScopeItems(30);
+  if (!items.length) {
+    els.aiAuditStatus.textContent =
+      scope === "filtered"
+        ? "No hay resultados filtrados para auditar."
+        : "No hay favoritas en esa lista. Marcá alguna o elegí 'Resultados filtrados actuales'.";
+    els.aiAuditStatus.className = "status-line error";
+    return;
+  }
+
+  const skipExisting = els.aiSkipExisting.checked;
+  const maxPhotos = Number(els.aiMaxPhotos.value || 5);
+  const criteria = els.aiCriteriaInput.value.trim();
+
+  els.runAiAuditBtn.disabled = true;
+  els.aiAuditStatus.textContent = `Auditando fotos de hasta ${items.length} propiedades con Gemini Vision... (puede demorar unos segundos)`;
+  els.aiAuditStatus.className = "status-line";
+
+  try {
+    const res = await fetch("/api/ai-reviews/audit", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        item_keys: items.map((i) => i._key),
+        dedupe: state.dedupe,
+        skip_existing: skipExisting,
+        max_photos_per_listing: maxPhotos,
+        criteria,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "Falló la auditoría visual con IA.");
+
+    const errNote = data.errors > 0 ? ` · ${data.errors} con error (${data.error_details?.[0]?.error || ""})` : "";
+    els.aiAuditStatus.textContent = `✅ Listo (${data.model}): ${data.audited} auditadas, ${data.skipped} ya evaluadas omitidas${errNote}. Total con puntaje IA: ${data.total_reviews}.`;
+    els.aiAuditStatus.className = data.errors > 0 && data.audited === 0 ? "status-line error" : "status-line ok";
+    await loadListings();
+    if (state.activeStep === "favorites") renderFavoritesStep();
+  } catch (err) {
+    els.aiAuditStatus.textContent = err.message;
+    els.aiAuditStatus.className = "status-line error";
+  } finally {
+    els.runAiAuditBtn.disabled = !state.aiStatus.configured;
+  }
+}
+
+async function handleRunExport() {
+  const { scope, items } = getSelectedScopeItems(45);
 
   const exportLabel =
     scope === "fav_list" && state.activeFavList
@@ -3683,9 +3816,12 @@ async function handleClearAiReviews() {
     const res = await fetch("/api/ai-reviews/clear", { method: "POST" });
     const data = await res.json();
     if (!res.ok) throw new Error(data.error || "No se pudo borrar.");
+    els.aiAuditStatus.textContent = "Evaluaciones IA borradas.";
+    els.aiAuditStatus.className = "status-line ok";
     els.aiImportStatus.textContent = "Evaluaciones IA borradas.";
     els.aiImportStatus.className = "status-line ok";
     await loadListings();
+    if (state.activeStep === "favorites") renderFavoritesStep();
   } catch (err) {
     els.aiImportStatus.textContent = err.message;
     els.aiImportStatus.className = "status-line error";

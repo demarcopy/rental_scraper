@@ -18,6 +18,7 @@ from rentals.core.models import SearchFilters, SearchQuery
 from rentals.core.runner import IncrementalRunner
 from rentals.core.storage import SQLiteRepository
 from rentals.sources.registry import SourceRegistry, build_default_registry
+from rentals.web.ai_auditor import audit_listings_with_gemini, get_ai_status
 from rentals.web.evaluation import evaluate_listings
 from rentals.web.exporter import AIReviewsStore, build_export_bundle
 
@@ -36,6 +37,7 @@ class WebAppContext:
         self.config_path = config_path
         self.registry = registry or build_default_registry()
         self.run_lock = threading.Lock()
+        self.ai_lock = threading.Lock()
 
 
 class RentalsWebHandler(SimpleHTTPRequestHandler):
@@ -81,6 +83,9 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
             return
         if path == "/api/ai-reviews":
             self._handle_get_ai_reviews()
+            return
+        if path == "/api/ai-reviews/status":
+            self._handle_get_ai_status()
             return
         if path.startswith("/api/exports/"):
             self._handle_download_export(path[len("/api/exports/") :])
@@ -141,6 +146,9 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
             return
         if path == "/api/ai-reviews/clear":
             self._handle_clear_ai_reviews()
+            return
+        if path == "/api/ai-reviews/audit":
+            self._handle_audit_ai_reviews()
             return
 
         self._send_json(404, {"error": f"Ruta no encontrada: {path}"})
@@ -717,6 +725,87 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
             self._send_json(200, {"reviews": reviews, "total": len(reviews)})
         except Exception as exc:  # noqa: BLE001
             self._send_json(500, {"error": str(exc)})
+
+    def _handle_get_ai_status(self) -> None:
+        try:
+            status = get_ai_status(self.context.project_root)
+            status["audit_in_progress"] = self.context.ai_lock.locked()
+            self._send_json(200, status)
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc)})
+
+    def _handle_audit_ai_reviews(self) -> None:
+        if not self.context.ai_lock.acquire(blocking=False):
+            self._send_json(409, {"error": "Ya hay una auditoría visual IA en curso. Esperá a que termine."})
+            return
+
+        try:
+            body = self._read_json_body()
+            item_keys = [str(k).strip() for k in (body.get("item_keys") or []) if str(k).strip()]
+            if not item_keys:
+                self._send_json(400, {"error": "No hay propiedades seleccionadas para auditar con IA."})
+                return
+
+            dedupe_enabled = bool(body.get("dedupe", True))
+            skip_existing = bool(body.get("skip_existing", True))
+            max_photos = max(1, min(int(body.get("max_photos_per_listing") or 5), 6))
+            custom_criteria = str(body.get("criteria") or "").strip()
+
+            cfg = load_config(self.context.config_path, project_root=self.context.project_root)
+            with SQLiteRepository(cfg.database_path) as repo:
+                all_items, _ = repo.list_listings(limit=5000, offset=0)
+                price_history = repo.get_price_history_summary()
+
+            corpus = deduplicate_listings(all_items)[0] if dedupe_enabled else all_items
+            avoid_store = AvoidZonesStore(self.context.project_root)
+            poi_store = PointsOfInterestStore(self.context.project_root)
+            evaluated = evaluate_listings(
+                corpus,
+                avoid_store=avoid_store,
+                poi_store=poi_store,
+                price_history=price_history,
+            )
+
+            by_key: dict[str, dict[str, Any]] = {}
+            for item in evaluated:
+                primary = f"{item.get('source')}:{item.get('external_id')}"
+                by_key[primary] = item
+                for dup in item.get("duplicates") or []:
+                    if dup.get("source") and dup.get("external_id"):
+                        by_key.setdefault(f"{dup['source']}:{dup['external_id']}", item)
+
+            selected: list[dict[str, Any]] = []
+            seen_primary: set[str] = set()
+            for key in item_keys[:30]:
+                found = by_key.get(key)
+                if not found:
+                    continue
+                pk = f"{found.get('source')}:{found.get('external_id')}"
+                if pk in seen_primary:
+                    continue
+                seen_primary.add(pk)
+                selected.append(found)
+
+            if not selected:
+                self._send_json(404, {"error": "No se encontraron en la base los avisos solicitados."})
+                return
+
+            result = asyncio.run(
+                audit_listings_with_gemini(
+                    selected,
+                    project_root=self.context.project_root,
+                    custom_criteria=custom_criteria,
+                    max_photos_per_listing=max_photos,
+                    skip_existing=skip_existing,
+                )
+            )
+            self._send_json(200, result)
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": f"Error en auditoría visual IA: {exc}"})
+        finally:
+            self.context.ai_lock.release()
 
     def _handle_post_ai_reviews(self) -> None:
         try:

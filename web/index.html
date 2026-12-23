@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Alquileres Montevideo · Comparador</title>
     <link rel="stylesheet" href="/vendor/leaflet.css" />
-    <link rel="stylesheet" href="/styles.css?v=13" />
+    <link rel="stylesheet" href="/styles.css?v=14" />
   </head>
   <body>
     <header class="hero hero-compact">
@@ -669,43 +669,76 @@
           <div id="compare-body" class="compare-body-inline"></div>
         </section>
 
-        <section class="panel" id="export-ai-panel" aria-label="Exportar shortlist y evaluación IA">
+        <section class="panel" id="export-ai-panel" aria-label="Auditoría Visual con IA y Exportación">
           <div class="panel-header">
             <div>
-              <h2>📦 Exportar paquete & 🤖 Evaluación Visual con IA</h2>
-              <p class="panel-sub">Descargá las fotos y datos de tus favoritas (o de tus resultados filtrados) para evaluarlas con Gemini / ChatGPT / Claude y reimportar el puntaje visual acá.</p>
+              <h2>🤖 Auditoría Visual con IA (Gemini) & 📦 Exportar</h2>
+              <p class="panel-sub">Evaluá automáticamente las fotos reales de tus favoritas (o de tus resultados filtrados) con Gemini Vision usando tu <code>GEMINI_API_KEY</code>.</p>
             </div>
             <div class="map-mode-tabs" id="export-tabs">
-              <button type="button" class="tier-btn active" data-export-tab="export">📦 Exportar paquete & HTML</button>
-              <button type="button" class="tier-btn" data-export-tab="import">🤖 Importar resultado IA <span class="tier-count" id="ai-reviews-count">0</span></button>
+              <button type="button" class="tier-btn active" data-export-tab="audit">🤖 Auditar con IA <span class="tier-count" id="ai-reviews-count">0</span></button>
+              <button type="button" class="tier-btn" data-export-tab="export">📦 Exportar HTML / ZIP</button>
+              <button type="button" class="tier-btn" data-export-tab="import">📋 Importar JSON</button>
             </div>
           </div>
 
-          <div id="export-tab-export" class="export-body-inline">
-            <div class="export-scope-grid" id="export-scope-options">
-              <label class="export-scope-card">
-                <input type="radio" name="export-scope" value="fav_list" checked />
-                <div>
-                  <strong id="exp-label-fav-list">📁 Lista actual (<span id="exp-count-fav-list">0</span>)</strong>
-                  <div class="geo-zone-meta">Exporta solo las propiedades de la lista de favoritas seleccionada arriba.</div>
-                </div>
-              </label>
-              <label class="export-scope-card">
-                <input type="radio" name="export-scope" value="favs" />
-                <div>
-                  <strong>❤️ Todas mis Favoritas (<span id="exp-count-favs">0</span>)</strong>
-                  <div class="geo-zone-meta">Incluye todas tus listas de favoritas juntas.</div>
-                </div>
-              </label>
-              <label class="export-scope-card">
-                <input type="radio" name="export-scope" value="filtered" />
-                <div>
-                  <strong>🎯 Resultados filtrados actuales (<span id="exp-count-filtered">0</span>)</strong>
-                  <div class="geo-zone-meta">Ideal para que la IA haga un pre-filtro visual sobre tu vista actual (máx. 45).</div>
-                </div>
-              </label>
-            </div>
+          <div class="export-scope-grid" id="export-scope-options">
+            <label class="export-scope-card">
+              <input type="radio" name="export-scope" value="fav_list" checked />
+              <div>
+                <strong id="exp-label-fav-list">📁 Lista actual (<span id="exp-count-fav-list">0</span>)</strong>
+                <div class="geo-zone-meta">Aplica solo a las propiedades de la lista seleccionada arriba.</div>
+              </div>
+            </label>
+            <label class="export-scope-card">
+              <input type="radio" name="export-scope" value="favs" />
+              <div>
+                <strong>❤️ Todas mis Favoritas (<span id="exp-count-favs">0</span>)</strong>
+                <div class="geo-zone-meta">Incluye todas tus listas de favoritas juntas.</div>
+              </div>
+            </label>
+            <label class="export-scope-card">
+              <input type="radio" name="export-scope" value="filtered" />
+              <div>
+                <strong>🎯 Resultados filtrados actuales (<span id="exp-count-filtered">0</span>)</strong>
+                <div class="geo-zone-meta">Ideal para pre-filtro visual sobre tu vista actual (máx. 30 para IA / 45 para ZIP).</div>
+              </div>
+            </label>
+          </div>
 
+          <!-- TAB 1: AUDITORÍA VISUAL INTEGRADA CON GEMINI -->
+          <div id="export-tab-audit" class="export-body-inline">
+            <div id="ai-status-banner" class="ai-status-banner">Verificando configuración de GEMINI_API_KEY...</div>
+
+            <label class="field">
+              <div class="panel-header" style="gap:8px">
+                <span style="font-weight:700;color:var(--ink-muted);font-size:12px">¿Qué querés que mire la IA en las fotos? (editable)</span>
+                <button id="ai-reset-criteria-btn" type="button" class="btn btn-secondary btn-sm" style="height:26px;font-size:11.5px">Restaurar prompt base</button>
+              </div>
+              <textarea id="ai-criteria-input" class="ai-textarea" rows="4" placeholder="Ej: priorizá cocina moderna, baño con mampara, buena entrada de sol y espacio para escritorio..."></textarea>
+            </label>
+
+            <div class="export-opts-row">
+              <label class="dedupe-toggle">
+                <input id="ai-skip-existing" type="checkbox" checked />
+                <span>Omitir las que ya tienen puntaje IA</span>
+              </label>
+              <label class="field" style="flex-direction:row;align-items:center;gap:8px">
+                <span>Fotos por aviso:</span>
+                <select id="ai-max-photos" style="height:32px;width:72px">
+                  <option value="4">4</option>
+                  <option value="5" selected>5</option>
+                  <option value="6">6</option>
+                </select>
+              </label>
+              <button id="run-ai-audit-btn" type="button" class="btn btn-primary">🤖 Auditar fotos con Gemini</button>
+              <button id="clear-ai-btn" type="button" class="btn btn-danger-ghost btn-sm" style="margin-left:auto">🗑️ Borrar evaluaciones IA</button>
+            </div>
+            <p id="ai-audit-status" class="status-line" aria-live="polite"></p>
+          </div>
+
+          <!-- TAB 2: EXPORTAR HTML / ZIP -->
+          <div id="export-tab-export" class="export-body-inline" hidden>
             <div class="export-opts-row">
               <label class="dedupe-toggle">
                 <input id="exp-download-photos" type="checkbox" checked />
@@ -726,14 +759,14 @@
             <div id="export-result-box" class="export-result-box" hidden></div>
           </div>
 
+          <!-- TAB 3: IMPORTAR JSON MANUAL -->
           <div id="export-tab-import" class="export-body-inline" hidden>
             <p class="panel-sub" style="margin:0">
-              Pegá acá la respuesta completa de tu IA (o solo el bloque <code>```json ... ```</code> generado con <code>prompt_evaluacion.md</code>). El puntaje visual IA aparecerá directo en cada tarjeta, en el mapa y en el comparador.
+              Si preferís correr la evaluación en un chat externo, pegá acá la respuesta completa (o solo el bloque <code>```json ... ```</code>).
             </p>
-            <textarea id="ai-import-textarea" class="ai-textarea" rows="8" placeholder='Pegá la respuesta de Gemini / ChatGPT / Claude acá (con el bloque JSON [{ "key": "infocasas:...", "visual_score": 8.5, "verdict": "..." }])'></textarea>
-            <div class="header-actions" style="justify-content:space-between;flex-wrap:wrap">
-              <button id="import-ai-btn" type="button" class="btn btn-primary">💾 Importar evaluación IA</button>
-              <button id="clear-ai-btn" type="button" class="btn btn-danger-ghost btn-sm">🗑️ Borrar evaluaciones IA</button>
+            <textarea id="ai-import-textarea" class="ai-textarea" rows="6" placeholder='Pegá la respuesta JSON acá ([{ "key": "infocasas:...", "visual_score": 8.5, "verdict": "..." }])'></textarea>
+            <div class="header-actions">
+              <button id="import-ai-btn" type="button" class="btn btn-primary">💾 Importar evaluación JSON</button>
             </div>
             <p id="ai-import-status" class="status-line" aria-live="polite"></p>
           </div>
@@ -770,6 +803,6 @@
     </div>
 
     <script src="/vendor/leaflet.js" defer></script>
-    <script src="/app.js?v=13" defer></script>
+    <script src="/app.js?v=14" defer></script>
   </body>
 </html>
