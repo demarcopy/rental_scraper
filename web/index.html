@@ -5,7 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>Alquileres Montevideo · Comparador y Perfiles</title>
     <link rel="stylesheet" href="/vendor/leaflet.css" />
-    <link rel="stylesheet" href="/styles.css?v=9" />
+    <link rel="stylesheet" href="/styles.css?v=10" />
   </head>
   <body>
     <header class="hero">
@@ -203,6 +203,7 @@
             <span>Ordenar por</span>
             <select id="filter-sort">
               <option value="match">Mayor afinidad</option>
+              <option value="ai_desc">Mejor puntaje visual IA</option>
               <option value="score">Mejor nivel base</option>
               <option value="price_asc">Menor costo total</option>
               <option value="price_desc">Mayor costo total</option>
@@ -387,6 +388,7 @@
           </label>
           <button id="toggle-geo-btn" type="button" class="btn btn-secondary btn-sm">🚫 Zonas a evitar (<span id="geo-btn-count">0</span>)</button>
           <button id="open-compare-btn" type="button" class="btn btn-secondary btn-sm" disabled>📊 Comparar favoritas (0)</button>
+          <button id="open-export-btn" type="button" class="btn btn-secondary btn-sm">📦 Exportar / IA</button>
           <button id="open-triage-btn" type="button" class="btn btn-primary btn-sm">⚡ Revisar fotos rápido</button>
         </div>
         <div class="pager" id="pager">
@@ -593,13 +595,86 @@
             <strong id="compare-title" class="triage-progress">📊 Comparador de favoritas</strong>
             <span class="triage-hints" style="margin-left:10px">Compará precio total, garantías, distancias y tus notas lado a lado.</span>
           </div>
-          <button id="compare-close" type="button" class="btn btn-secondary btn-sm">Cerrar ✕</button>
+          <div class="header-actions">
+            <button id="compare-export-btn" type="button" class="btn btn-primary btn-sm">📦 Exportar favoritas / IA</button>
+            <button id="compare-close" type="button" class="btn btn-secondary btn-sm">Cerrar ✕</button>
+          </div>
         </div>
         <div id="compare-body" class="compare-body"></div>
       </div>
     </div>
 
+    <!-- Modal de Exportar Shortlist & Evaluación Visual IA -->
+    <div id="export-modal" class="compare-modal" role="dialog" aria-modal="true" aria-label="Exportar shortlist y evaluación IA">
+      <div class="export-card">
+        <div class="triage-topbar">
+          <div class="map-mode-tabs" id="export-tabs">
+            <button type="button" class="tier-btn active" data-export-tab="export">📦 Exportar paquete & HTML</button>
+            <button type="button" class="tier-btn" data-export-tab="import">🤖 Importar resultado IA <span class="tier-count" id="ai-reviews-count">0</span></button>
+          </div>
+          <button id="export-close" type="button" class="btn btn-secondary btn-sm">Cerrar ✕</button>
+        </div>
+
+        <div id="export-tab-export" class="export-body">
+          <p class="panel-sub" style="margin:0">
+            Genera una carpeta en <code>data/exports/</code> y un <strong>.zip descargable</strong> con:
+            <strong>fotos descargadas</strong>, <code>datos.json</code>, <code>prompt_evaluacion.md</code> (listo para pasarle a tu IA) y un <strong><code>comparativo.html</code></strong> para el celular.
+          </p>
+
+          <div class="export-scope-grid" id="export-scope-options">
+            <label class="export-scope-card">
+              <input type="radio" name="export-scope" value="favs" checked />
+              <div>
+                <strong>❤️ Solo mis Favoritas (<span id="exp-count-favs">0</span>)</strong>
+                <div class="geo-zone-meta">Ideal para desempatar finalistas y llevar el HTML a visitas.</div>
+              </div>
+            </label>
+            <label class="export-scope-card">
+              <input type="radio" name="export-scope" value="filtered" />
+              <div>
+                <strong>🎯 Resultados filtrados actuales (<span id="exp-count-filtered">0</span>)</strong>
+                <div class="geo-zone-meta">Ideal para pre-filtro visual con IA (máx. 45 avisos).</div>
+              </div>
+            </label>
+          </div>
+
+          <div class="export-opts-row">
+            <label class="dedupe-toggle">
+              <input id="exp-download-photos" type="checkbox" checked />
+              <span>Descargar fotos localmente (carpeta <code>fotos/</code>)</span>
+            </label>
+            <label class="field" style="flex-direction:row;align-items:center;gap:8px">
+              <span>Fotos por aviso:</span>
+              <select id="exp-max-photos" style="height:32px;width:72px">
+                <option value="4">4</option>
+                <option value="5" selected>5</option>
+                <option value="6">6</option>
+              </select>
+            </label>
+          </div>
+
+          <div class="header-actions">
+            <button id="run-export-btn" type="button" class="btn btn-primary">📦 Generar paquete (.zip + HTML)</button>
+          </div>
+          <p id="export-status" class="status-line" aria-live="polite"></p>
+          <div id="export-result-box" class="export-result-box" hidden></div>
+        </div>
+
+        <div id="export-tab-import" class="export-body" hidden>
+          <p class="panel-sub" style="margin:0">
+            Pegá acá la respuesta completa de tu IA (o solo el bloque <code>```json ... ```</code> generado con <code>prompt_evaluacion.md</code>). El puntaje visual IA aparecerá directo en cada tarjeta, en el mapa y en el comparador.
+          </p>
+          <textarea id="ai-import-textarea" class="ai-textarea" rows="10" placeholder='Pegá la respuesta de Gemini / ChatGPT / Claude acá (con el bloque JSON [{ "key": "infocasas:...", "visual_score": 8.5, "verdict": "..." }])'></textarea>
+          <div class="header-actions" style="justify-content:space-between;flex-wrap:wrap">
+            <button id="import-ai-btn" type="button" class="btn btn-primary">💾 Importar evaluación IA</button>
+            <button id="clear-ai-btn" type="button" class="btn btn-danger-ghost btn-sm">🗑️ Borrar evaluaciones IA</button>
+          </div>
+          <p id="ai-import-status" class="status-line" aria-live="polite"></p>
+        </div>
+      </div>
+    </div>
+
     <script src="/vendor/leaflet.js" defer></script>
-    <script src="/app.js?v=9" defer></script>
+    <script src="/app.js?v=10" defer></script>
   </body>
 </html>

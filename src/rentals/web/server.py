@@ -9,7 +9,7 @@ from dataclasses import asdict
 from http.server import SimpleHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from typing import Any
-from urllib.parse import parse_qs, urlparse
+from urllib.parse import parse_qs, unquote, urlparse
 
 from rentals.core.config import delete_search_profile, load_config, save_search_profile
 from rentals.core.dedup import deduplicate_listings
@@ -19,6 +19,7 @@ from rentals.core.runner import IncrementalRunner
 from rentals.core.storage import SQLiteRepository
 from rentals.sources.registry import SourceRegistry, build_default_registry
 from rentals.web.evaluation import evaluate_listings
+from rentals.web.exporter import AIReviewsStore, build_export_bundle
 
 
 class WebAppContext:
@@ -78,6 +79,12 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
         if path == "/api/filter-presets":
             self._handle_get_filter_presets()
             return
+        if path == "/api/ai-reviews":
+            self._handle_get_ai_reviews()
+            return
+        if path.startswith("/api/exports/"):
+            self._handle_download_export(path[len("/api/exports/") :])
+            return
 
         if path in {"/", "/index.html", "/styles.css", "/app.js"} or path.startswith("/vendor/"):
             super().do_GET()
@@ -122,6 +129,15 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
             return
         if path == "/api/filter-presets/delete":
             self._handle_delete_filter_preset()
+            return
+        if path == "/api/export":
+            self._handle_post_export()
+            return
+        if path == "/api/ai-reviews":
+            self._handle_post_ai_reviews()
+            return
+        if path == "/api/ai-reviews/clear":
+            self._handle_clear_ai_reviews()
             return
 
         self._send_json(404, {"error": f"Ruta no encontrada: {path}"})
@@ -222,12 +238,15 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
 
             avoid_store = AvoidZonesStore(self.context.project_root)
             poi_store = PointsOfInterestStore(self.context.project_root)
+            ai_reviews = AIReviewsStore(self.context.project_root).load_all()
             evaluated = evaluate_listings(
                 corpus,
                 avoid_store=avoid_store,
                 poi_store=poi_store,
                 price_history=price_history,
             )
+            for item in evaluated:
+                item["ai_review"] = _resolve_cluster_ai_review(item, ai_reviews)
 
             # Aplicar filtros de consulta sobre el conjunto ya evaluado.
             source_f = (_first_param(params, "source") or "").lower() or None
@@ -673,6 +692,143 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
         except Exception as exc:  # noqa: BLE001
             self._send_json(500, {"error": str(exc)})
 
+    def _handle_get_ai_reviews(self) -> None:
+        try:
+            reviews = AIReviewsStore(self.context.project_root).load_all()
+            self._send_json(200, {"reviews": reviews, "total": len(reviews)})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc)})
+
+    def _handle_post_ai_reviews(self) -> None:
+        try:
+            body = self._read_json_body()
+            raw_text = str(body.get("raw_text") or "")
+            store = AIReviewsStore(self.context.project_root)
+            imported, reviews = store.import_raw_text(raw_text)
+            self._send_json(200, {"ok": True, "imported": imported, "reviews": reviews, "total": len(reviews)})
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc)})
+
+    def _handle_clear_ai_reviews(self) -> None:
+        try:
+            AIReviewsStore(self.context.project_root).clear_all()
+            self._send_json(200, {"ok": True, "reviews": {}, "total": 0})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc)})
+
+    def _handle_post_export(self) -> None:
+        try:
+            body = self._read_json_body()
+            item_keys = [str(k).strip() for k in (body.get("item_keys") or []) if str(k).strip()]
+            if not item_keys:
+                self._send_json(400, {"error": "No hay propiedades seleccionadas para exportar."})
+                return
+
+            label = str(body.get("label") or "favoritas").strip() or "favoritas"
+            dedupe_enabled = bool(body.get("dedupe", True))
+            download_photos = bool(body.get("download_photos", True))
+            max_photos = max(1, min(int(body.get("max_photos_per_listing") or 5), 8))
+            notes = body.get("notes") if isinstance(body.get("notes"), dict) else {}
+
+            cfg = load_config(self.context.config_path, project_root=self.context.project_root)
+            with SQLiteRepository(cfg.database_path) as repo:
+                all_items, _ = repo.list_listings(limit=5000, offset=0)
+                price_history = repo.get_price_history_summary()
+
+            if dedupe_enabled:
+                corpus, _ = deduplicate_listings(all_items)
+            else:
+                corpus = all_items
+
+            avoid_store = AvoidZonesStore(self.context.project_root)
+            poi_store = PointsOfInterestStore(self.context.project_root)
+            ai_reviews = AIReviewsStore(self.context.project_root).load_all()
+            evaluated = evaluate_listings(
+                corpus,
+                avoid_store=avoid_store,
+                poi_store=poi_store,
+                price_history=price_history,
+            )
+
+            by_key: dict[str, dict[str, Any]] = {}
+            for item in evaluated:
+                primary = f"{item.get('source')}:{item.get('external_id')}"
+                by_key[primary] = item
+                for dup in item.get("duplicates") or []:
+                    if dup.get("source") and dup.get("external_id"):
+                        by_key.setdefault(f"{dup['source']}:{dup['external_id']}", item)
+
+            selected: list[dict[str, Any]] = []
+            seen_primary: set[str] = set()
+            for key in item_keys[:45]:
+                found = by_key.get(key)
+                if not found:
+                    continue
+                pk = f"{found.get('source')}:{found.get('external_id')}"
+                if pk in seen_primary:
+                    continue
+                seen_primary.add(pk)
+                selected.append(found)
+
+            if not selected:
+                self._send_json(404, {"error": "No se encontraron en la base los avisos solicitados."})
+                return
+
+            exports_dir = self.context.project_root / "data" / "exports"
+            result = build_export_bundle(
+                selected,
+                exports_dir=exports_dir,
+                label=label,
+                notes=notes,
+                ai_reviews=ai_reviews,
+                download_photos=download_photos,
+                max_photos_per_listing=max_photos,
+            )
+            self._send_json(200, result)
+        except ValueError as exc:
+            self._send_json(400, {"error": str(exc)})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": f"Error generando exportación: {exc}"})
+
+    def _handle_download_export(self, rel_path: str) -> None:
+        exports_root = (self.context.project_root / "data" / "exports").resolve()
+        clean_rel = unquote(rel_path).lstrip("/\\")
+        target = (exports_root / clean_rel).resolve()
+        try:
+            if not target.is_relative_to(exports_root) or not target.is_file():
+                self._send_json(404, {"error": "Archivo de exportación no encontrado."})
+                return
+        except ValueError:
+            self._send_json(404, {"error": "Archivo de exportación no encontrado."})
+            return
+
+        suffix = target.suffix.lower()
+        ctype = (
+            "application/zip"
+            if suffix == ".zip"
+            else "text/html; charset=utf-8"
+            if suffix == ".html"
+            else "application/json; charset=utf-8"
+            if suffix == ".json"
+            else "image/jpeg"
+            if suffix in {".jpg", ".jpeg"}
+            else "image/webp"
+            if suffix == ".webp"
+            else "image/png"
+            if suffix == ".png"
+            else "application/octet-stream"
+        )
+        data = target.read_bytes()
+        self.send_response(200)
+        self.send_header("Content-Type", ctype)
+        self.send_header("Content-Length", str(len(data)))
+        if suffix == ".zip":
+            self.send_header("Content-Disposition", f'attachment; filename="{target.name}"')
+        self.end_headers()
+        self.wfile.write(data)
+
     def _read_json_body(self) -> dict[str, Any]:
         length = int(self.headers.get("Content-Length", "0") or "0")
         if length <= 0:
@@ -720,6 +876,23 @@ def create_server(
         (host, port),
         lambda *args, **kwargs: _BoundHandler(*args, directory=str(web_dir), **kwargs),
     )
+
+
+def _resolve_cluster_ai_review(
+    item: dict[str, Any],
+    reviews: dict[str, dict[str, Any]],
+) -> dict[str, Any] | None:
+    if not reviews:
+        return None
+    primary = f"{item.get('source')}:{item.get('external_id')}"
+    if primary in reviews:
+        return reviews[primary]
+    for dup in item.get("duplicates") or []:
+        if dup.get("source") and dup.get("external_id"):
+            k = f"{dup['source']}:{dup['external_id']}"
+            if k in reviews:
+                return reviews[k]
+    return None
 
 
 def _first_param(params: dict[str, list[str]], key: str) -> str | None:

@@ -22,3 +22,4 @@ configs/geo/zonas_evitar.csv
 configs/geo/zonas_evitar.geojson
 configs/geo/puntos_interes.csv
 configs/filter_presets.json
+configs/ai_reviews.json

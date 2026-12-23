@@ -250,6 +250,7 @@ const els = {
   geoSavedCount: document.querySelector("#geo-saved-count"),
   geoZonesList: document.querySelector("#geo-zones-list"),
   openCompareBtn: document.querySelector("#open-compare-btn"),
+  openExportBtn: document.querySelector("#open-export-btn"),
   openTriageBtn: document.querySelector("#open-triage-btn"),
   prevPage: document.querySelector("#prev-page"),
   nextPage: document.querySelector("#next-page"),
@@ -274,6 +275,24 @@ const els = {
   compareTitle: document.querySelector("#compare-title"),
   compareBody: document.querySelector("#compare-body"),
   compareClose: document.querySelector("#compare-close"),
+  compareExportBtn: document.querySelector("#compare-export-btn"),
+  exportModal: document.querySelector("#export-modal"),
+  exportTabs: document.querySelector("#export-tabs"),
+  aiReviewsCount: document.querySelector("#ai-reviews-count"),
+  exportClose: document.querySelector("#export-close"),
+  exportTabExport: document.querySelector("#export-tab-export"),
+  exportTabImport: document.querySelector("#export-tab-import"),
+  expCountFavs: document.querySelector("#exp-count-favs"),
+  expCountFiltered: document.querySelector("#exp-count-filtered"),
+  expDownloadPhotos: document.querySelector("#exp-download-photos"),
+  expMaxPhotos: document.querySelector("#exp-max-photos"),
+  runExportBtn: document.querySelector("#run-export-btn"),
+  exportStatus: document.querySelector("#export-status"),
+  exportResultBox: document.querySelector("#export-result-box"),
+  aiImportTextarea: document.querySelector("#ai-import-textarea"),
+  importAiBtn: document.querySelector("#import-ai-btn"),
+  clearAiBtn: document.querySelector("#clear-ai-btn"),
+  aiImportStatus: document.querySelector("#ai-import-status"),
 };
 
 let searchDebounce = null;
@@ -641,9 +660,33 @@ function bindEvents() {
   // Compare favorites modal
   els.openCompareBtn.addEventListener("click", openCompareModal);
   els.compareClose.addEventListener("click", closeCompareModal);
+  els.compareExportBtn.addEventListener("click", () => {
+    closeCompareModal();
+    openExportModal("favs");
+  });
   els.compareModal.addEventListener("click", (e) => {
     if (e.target === els.compareModal) closeCompareModal();
   });
+
+  // Export & AI visual review modal
+  els.openExportBtn.addEventListener("click", () => openExportModal());
+  els.exportClose.addEventListener("click", closeExportModal);
+  els.exportModal.addEventListener("click", (e) => {
+    if (e.target === els.exportModal) closeExportModal();
+  });
+  els.exportTabs.addEventListener("click", (e) => {
+    const btn = e.target.closest("button[data-export-tab]");
+    if (!btn) return;
+    const tab = btn.dataset.exportTab;
+    for (const b of els.exportTabs.querySelectorAll("button[data-export-tab]")) {
+      b.classList.toggle("active", b === btn);
+    }
+    els.exportTabExport.hidden = tab !== "export";
+    els.exportTabImport.hidden = tab !== "import";
+  });
+  els.runExportBtn.addEventListener("click", handleRunExport);
+  els.importAiBtn.addEventListener("click", handleImportAiReviews);
+  els.clearAiBtn.addEventListener("click", handleClearAiReviews);
   els.compareBody.addEventListener("change", handleNoteChange);
   els.compareBody.addEventListener("input", handleNoteInput);
   els.compareBody.addEventListener("click", (e) => {
@@ -685,6 +728,10 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
+    if (els.exportModal.classList.contains("open")) {
+      if (e.key === "Escape") closeExportModal();
+      return;
+    }
     if (els.compareModal.classList.contains("open")) {
       if (e.key === "Escape") closeCompareModal();
       return;
@@ -1070,6 +1117,8 @@ function getSortedPreparedItems() {
 
   if (state.sort === "match") {
     items.sort((a, b) => b._match - a._match || (b.evaluation?.overall_score || 0) - (a.evaluation?.overall_score || 0));
+  } else if (state.sort === "ai_desc") {
+    items.sort((a, b) => (b.ai_review?.visual_score ?? -1) - (a.ai_review?.visual_score ?? -1) || b._match - a._match);
   } else if (state.sort === "score") {
     items.sort((a, b) => (b.evaluation?.overall_score || 0) - (a.evaluation?.overall_score || 0));
   } else if (state.sort === "price_asc") {
@@ -1304,6 +1353,7 @@ function renderCard(item) {
 
         ${renderPoiStripHtml(ev)}
         ${renderGuaranteesHtml(ev)}
+        ${renderAiReviewHtml(item)}
         ${insightsHtml ? `<div class="insights">${insightsHtml}</div>` : ""}
         ${chipsHtml}
         ${dupHtml}
@@ -1370,6 +1420,35 @@ function getItemNote(key) {
   return state.notes[key] || { status: "por_contactar", note: "" };
 }
 
+function renderAiReviewHtml(item) {
+  const ai = item.ai_review;
+  if (!ai || ai.visual_score == null) return "";
+  const rec = String(ai.recommendation || "").toLowerCase();
+  const recLabel = rec === "visitar" ? "✅ Visitar" : rec === "descartar" ? "✕ Descartar" : "⚖️ Duda";
+  const flags = (ai.red_flags || [])
+    .slice(0, 3)
+    .map((f) => `<div class="ai-red-flags">⚠ ${escapeHtml(f)}</div>`)
+    .join("");
+  return `
+    <div class="ai-review-box">
+      <div class="ai-review-head">
+        <strong>🤖 Visual IA: ${Number(ai.visual_score).toFixed(1)}/10</strong>
+        <span class="ai-rec-pill ${escapeHtml(rec || "duda")}">${recLabel}</span>
+      </div>
+      ${ai.verdict ? `<div>${escapeHtml(ai.verdict)}</div>` : ""}
+      ${flags}
+    </div>
+  `;
+}
+
+function buildWhatsappInquiry(item) {
+  const price = formatPrice(item.price_amount, item.currency);
+  const gc = item.common_expenses_amount
+    ? ` (+ ${formatPrice(item.common_expenses_amount, item.common_expenses_currency || "UYU")} GC)`
+    : "";
+  return `Hola! Vi el apartamento en ${item.neighborhood || "Montevideo"} publicado a ${price}${gc}: ${item.url}. ¿Sigue disponible? ¿Qué garantías aceptan y se podría coordinar visita?`;
+}
+
 function renderFavTrackerHtml(item) {
   const entry = getItemNote(item._key);
   return `
@@ -1383,6 +1462,7 @@ function renderFavTrackerHtml(item) {
         <input type="text" data-note-text="1" data-key="${escapeHtml(item._key)}"
                value="${escapeHtml(entry.note || "")}"
                placeholder="Nota personal: ej. escribí por WhatsApp, pide Porto..." />
+        <button type="button" class="btn-wa-copy" data-action="copy-wa" data-key="${escapeHtml(item._key)}" title="Copiar mensaje de consulta para WhatsApp">💬 Copiar consulta</button>
       </div>
     </div>
   `;
@@ -1577,6 +1657,17 @@ function handleCardClick(event) {
 
   if (action === "focus-map") {
     focusListingOnMap(itemKey(item), { scroll: true });
+    return;
+  }
+
+  if (action === "copy-wa") {
+    const text = buildWhatsappInquiry(item);
+    navigator.clipboard?.writeText(text).catch(() => {});
+    const prev = target.textContent;
+    target.textContent = "✓ Copiado";
+    setTimeout(() => {
+      target.textContent = prev;
+    }, 1500);
     return;
   }
 
@@ -1775,6 +1866,10 @@ function updateVoteCounters() {
     els.openCompareBtn.disabled = activeFavItems.length === 0;
     els.openCompareBtn.textContent = `📊 Comparar favoritas (${activeFavItems.length})`;
   }
+  if (els.aiReviewsCount) {
+    const aiCnt = state.allItems.filter((i) => i.ai_review && i.ai_review.visual_score != null).length;
+    els.aiReviewsCount.textContent = formatInt(aiCnt);
+  }
 }
 
 function loadNotes() {
@@ -1841,6 +1936,11 @@ function openCompareModal() {
         ${row("✨ Evaluación", (i) => {
           const s = i.evaluation?.scores || {};
           return `<td>Estado: <strong>${(s.estado ?? 5).toFixed(1)}</strong> · Luz: <strong>${(s.luz ?? 5).toFixed(1)}</strong><br/>Precio: <strong>${(s.precio_barrio ?? 5).toFixed(1)}</strong> · Gastos: <strong>${(s.gastos ?? 5).toFixed(1)}</strong></td>`;
+        })}
+        ${row("🤖 Visual IA", (i) => {
+          const ai = i.ai_review;
+          if (!ai || ai.visual_score == null) return `<td><span class="muted">Sin evaluar</span></td>`;
+          return `<td><strong>${Number(ai.visual_score).toFixed(1)}/10</strong> (${escapeHtml(ai.recommendation || "")})${ai.verdict ? `<div style="font-size:12px;margin-top:3px">${escapeHtml(ai.verdict)}</div>` : ""}</td>`;
         })}
         ${row("🛡️ Garantías", (i) => {
           const g = i.evaluation?.guarantees || [];
@@ -2166,6 +2266,10 @@ function buildMapHoverTooltip(item) {
   const poiLine = nearestPoi
     ? `<div class="map-tip-sub" style="color:#7c5206;font-weight:700">⭐ ${escapeHtml(nearestPoi.nombre)}: ${nearestPoi.distance_m >= 1000 ? `${nearestPoi.distance_km} km` : `${nearestPoi.distance_m} m`} (~${nearestPoi.walk_min} min)</div>`
     : "";
+  const aiLine =
+    item.ai_review && item.ai_review.visual_score != null
+      ? `<div class="map-tip-sub" style="color:#3730a3;font-weight:800">🤖 Visual IA: ${Number(item.ai_review.visual_score).toFixed(1)}/10 (${escapeHtml(item.ai_review.recommendation || "")})</div>`
+      : "";
 
   const footHtml = ev.in_avoid_zone
     ? `<div class="map-tip-foot danger">🚫 En zona a evitar</div>`
@@ -2189,6 +2293,7 @@ function buildMapHoverTooltip(item) {
         </div>
         <div class="map-tip-sub">${escapeHtml(subParts.join(" · "))}</div>
         ${poiLine}
+        ${aiLine}
         <div class="map-tip-bars">
           ${buildMiniScoreBar("✨ Estado", scores.estado)}
           ${buildMiniScoreBar("☀️ Luz", scores.luz)}
@@ -2486,6 +2591,7 @@ function renderMapDetailPanel() {
 
         ${renderPoiStripHtml(ev)}
         ${renderGuaranteesHtml(ev)}
+        ${renderAiReviewHtml(selected)}
         ${insightsHtml ? `<div class="insights">${insightsHtml}</div>` : ""}
         ${chipsHtml}
         ${dupHtml}
@@ -3007,6 +3113,138 @@ async function handlePresetBarClick(event) {
   }
 }
 
+/* EXPORT SHORTLIST & AI VISUAL REVIEWS */
+function openExportModal(preferredScope = null) {
+  const favs = getSortedPreparedItems().filter((i) => state.votes[i._key] === "fav");
+  const filtered = state.lastFilteredItems || [];
+
+  els.expCountFavs.textContent = formatInt(favs.length);
+  els.expCountFiltered.textContent = formatInt(Math.min(filtered.length, 45));
+
+  const scope = preferredScope || (favs.length > 0 ? "favs" : "filtered");
+  const radio = els.exportModal.querySelector(`input[name="export-scope"][value="${scope}"]`);
+  if (radio) radio.checked = true;
+
+  els.exportStatus.textContent = "";
+  els.exportStatus.className = "status-line";
+  els.exportResultBox.hidden = true;
+  els.aiImportStatus.textContent = "";
+  els.aiImportStatus.className = "status-line";
+  els.exportModal.classList.add("open");
+}
+
+function closeExportModal() {
+  els.exportModal.classList.remove("open");
+}
+
+async function handleRunExport() {
+  const checked = els.exportModal.querySelector('input[name="export-scope"]:checked');
+  const scope = checked ? checked.value : "favs";
+
+  const items =
+    scope === "favs"
+      ? getSortedPreparedItems().filter((i) => state.votes[i._key] === "fav")
+      : (state.lastFilteredItems || []).slice(0, 45);
+
+  if (!items.length) {
+    els.exportStatus.textContent =
+      scope === "favs"
+        ? "Todavía no marcaste ninguna propiedad como ❤️ Favorita. Podés elegir 'Resultados filtrados actuales'."
+        : "No hay resultados filtrados para exportar.";
+    els.exportStatus.className = "status-line error";
+    return;
+  }
+
+  const downloadPhotos = els.expDownloadPhotos.checked;
+  const maxPhotos = Number(els.expMaxPhotos.value || 5);
+  els.runExportBtn.disabled = true;
+  els.exportResultBox.hidden = true;
+  els.exportStatus.textContent = downloadPhotos
+    ? `Generando paquete y descargando fotos de ${items.length} propiedades...`
+    : `Generando paquete de ${items.length} propiedades...`;
+  els.exportStatus.className = "status-line";
+
+  try {
+    const res = await fetch("/api/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        label: scope === "favs" ? "favoritas" : "filtrados",
+        item_keys: items.map((i) => i._key),
+        dedupe: state.dedupe,
+        download_photos: downloadPhotos,
+        max_photos_per_listing: maxPhotos,
+        notes: state.notes,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "No se pudo generar la exportación.");
+
+    els.exportStatus.textContent = `¡Listo! ${data.listings_count} propiedades y ${data.photos_downloaded} fotos empaquetadas.`;
+    els.exportStatus.className = "status-line ok";
+    els.exportResultBox.innerHTML = `
+      <div><strong>📁 Guardado localmente en:</strong> <code>${escapeHtml(data.folder_path)}</code></div>
+      <div class="header-actions" style="flex-wrap:wrap">
+        <a class="btn-link primary" href="${escapeHtml(data.download_zip_url)}" download>⬇️ Descargar .zip completo (IA + fotos + HTML)</a>
+        <a class="btn-link secondary" href="${escapeHtml(data.open_html_url)}" target="_blank" rel="noreferrer">📄 Abrir comparativo.html</a>
+      </div>
+      <div style="font-size:12px">
+        <strong>Cómo evaluarlo con IA:</strong> 1) Subí la carpeta o <code>.zip</code> junto con <code>prompt_evaluacion.md</code> a Gemini, ChatGPT o Claude.
+        2) Copiá la respuesta de la IA. 3) Pegala en la pestaña <strong>🤖 Importar resultado IA</strong>.
+      </div>
+    `;
+    els.exportResultBox.hidden = false;
+  } catch (err) {
+    els.exportStatus.textContent = err.message;
+    els.exportStatus.className = "status-line error";
+  } finally {
+    els.runExportBtn.disabled = false;
+  }
+}
+
+async function handleImportAiReviews() {
+  const rawText = els.aiImportTextarea.value.trim();
+  if (!rawText) {
+    els.aiImportStatus.textContent = "Pegá primero la respuesta de la IA con el bloque JSON.";
+    els.aiImportStatus.className = "status-line error";
+    return;
+  }
+  els.importAiBtn.disabled = true;
+  try {
+    const res = await fetch("/api/ai-reviews", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ raw_text: rawText }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "No se pudo importar la evaluación IA.");
+    els.aiImportStatus.textContent = `¡Importadas ${data.imported} evaluaciones visuales IA! (Total guardadas: ${data.total})`;
+    els.aiImportStatus.className = "status-line ok";
+    els.aiImportTextarea.value = "";
+    await loadListings();
+  } catch (err) {
+    els.aiImportStatus.textContent = err.message;
+    els.aiImportStatus.className = "status-line error";
+  } finally {
+    els.importAiBtn.disabled = false;
+  }
+}
+
+async function handleClearAiReviews() {
+  if (!confirm("¿Seguro que querés borrar todas las evaluaciones visuales IA guardadas?")) return;
+  try {
+    const res = await fetch("/api/ai-reviews/clear", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "No se pudo borrar.");
+    els.aiImportStatus.textContent = "Evaluaciones IA borradas.";
+    els.aiImportStatus.className = "status-line ok";
+    await loadListings();
+  } catch (err) {
+    els.aiImportStatus.textContent = err.message;
+    els.aiImportStatus.className = "status-line error";
+  }
+}
+
 async function handleDeletePoiClick(event) {
   const btn = event.target.closest("button[data-del-poi]");
   if (!btn) return;
@@ -3278,5 +3516,137 @@ async function handlePresetBarClick(event) {
     });
   } catch {
     // Ya fue eliminado de localStorage.
+  }
+}
+
+/* EXPORT SHORTLIST & AI VISUAL REVIEWS */
+function openExportModal(preferredScope = null) {
+  const favs = getSortedPreparedItems().filter((i) => state.votes[i._key] === "fav");
+  const filtered = state.lastFilteredItems || [];
+
+  els.expCountFavs.textContent = formatInt(favs.length);
+  els.expCountFiltered.textContent = formatInt(Math.min(filtered.length, 45));
+
+  const scope = preferredScope || (favs.length > 0 ? "favs" : "filtered");
+  const radio = els.exportModal.querySelector(`input[name="export-scope"][value="${scope}"]`);
+  if (radio) radio.checked = true;
+
+  els.exportStatus.textContent = "";
+  els.exportStatus.className = "status-line";
+  els.exportResultBox.hidden = true;
+  els.aiImportStatus.textContent = "";
+  els.aiImportStatus.className = "status-line";
+  els.exportModal.classList.add("open");
+}
+
+function closeExportModal() {
+  els.exportModal.classList.remove("open");
+}
+
+async function handleRunExport() {
+  const checked = els.exportModal.querySelector('input[name="export-scope"]:checked');
+  const scope = checked ? checked.value : "favs";
+
+  const items =
+    scope === "favs"
+      ? getSortedPreparedItems().filter((i) => state.votes[i._key] === "fav")
+      : (state.lastFilteredItems || []).slice(0, 45);
+
+  if (!items.length) {
+    els.exportStatus.textContent =
+      scope === "favs"
+        ? "Todavía no marcaste ninguna propiedad como ❤️ Favorita. Podés elegir 'Resultados filtrados actuales'."
+        : "No hay resultados filtrados para exportar.";
+    els.exportStatus.className = "status-line error";
+    return;
+  }
+
+  const downloadPhotos = els.expDownloadPhotos.checked;
+  const maxPhotos = Number(els.expMaxPhotos.value || 5);
+  els.runExportBtn.disabled = true;
+  els.exportResultBox.hidden = true;
+  els.exportStatus.textContent = downloadPhotos
+    ? `Generando paquete y descargando fotos de ${items.length} propiedades...`
+    : `Generando paquete de ${items.length} propiedades...`;
+  els.exportStatus.className = "status-line";
+
+  try {
+    const res = await fetch("/api/export", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        label: scope === "favs" ? "favoritas" : "filtrados",
+        item_keys: items.map((i) => i._key),
+        dedupe: state.dedupe,
+        download_photos: downloadPhotos,
+        max_photos_per_listing: maxPhotos,
+        notes: state.notes,
+      }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "No se pudo generar la exportación.");
+
+    els.exportStatus.textContent = `¡Listo! ${data.listings_count} propiedades y ${data.photos_downloaded} fotos empaquetadas.`;
+    els.exportStatus.className = "status-line ok";
+    els.exportResultBox.innerHTML = `
+      <div><strong>📁 Guardado localmente en:</strong> <code>${escapeHtml(data.folder_path)}</code></div>
+      <div class="header-actions" style="flex-wrap:wrap">
+        <a class="btn-link primary" href="${escapeHtml(data.download_zip_url)}" download>⬇️ Descargar .zip completo (IA + fotos + HTML)</a>
+        <a class="btn-link secondary" href="${escapeHtml(data.open_html_url)}" target="_blank" rel="noreferrer">📄 Abrir comparativo.html</a>
+      </div>
+      <div style="font-size:12px">
+        <strong>Cómo evaluarlo con IA:</strong> 1) Subí la carpeta o <code>.zip</code> junto con <code>prompt_evaluacion.md</code> a Gemini, ChatGPT o Claude.
+        2) Copiá la respuesta de la IA. 3) Pegala en la pestaña <strong>🤖 Importar resultado IA</strong>.
+      </div>
+    `;
+    els.exportResultBox.hidden = false;
+  } catch (err) {
+    els.exportStatus.textContent = err.message;
+    els.exportStatus.className = "status-line error";
+  } finally {
+    els.runExportBtn.disabled = false;
+  }
+}
+
+async function handleImportAiReviews() {
+  const rawText = els.aiImportTextarea.value.trim();
+  if (!rawText) {
+    els.aiImportStatus.textContent = "Pegá primero la respuesta de la IA con el bloque JSON.";
+    els.aiImportStatus.className = "status-line error";
+    return;
+  }
+  els.importAiBtn.disabled = true;
+  try {
+    const res = await fetch("/api/ai-reviews", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ raw_text: rawText }),
+    });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "No se pudo importar la evaluación IA.");
+    els.aiImportStatus.textContent = `¡Importadas ${data.imported} evaluaciones visuales IA! (Total guardadas: ${data.total})`;
+    els.aiImportStatus.className = "status-line ok";
+    els.aiImportTextarea.value = "";
+    await loadListings();
+  } catch (err) {
+    els.aiImportStatus.textContent = err.message;
+    els.aiImportStatus.className = "status-line error";
+  } finally {
+    els.importAiBtn.disabled = false;
+  }
+}
+
+async function handleClearAiReviews() {
+  if (!confirm("¿Seguro que querés borrar todas las evaluaciones visuales IA guardadas?")) return;
+  try {
+    const res = await fetch("/api/ai-reviews/clear", { method: "POST" });
+    const data = await res.json();
+    if (!res.ok) throw new Error(data.error || "No se pudo borrar.");
+    els.aiImportStatus.textContent = "Evaluaciones IA borradas.";
+    els.aiImportStatus.className = "status-line ok";
+    await loadListings();
+  } catch (err) {
+    els.aiImportStatus.textContent = err.message;
+    els.aiImportStatus.className = "status-line error";
   }
 }
