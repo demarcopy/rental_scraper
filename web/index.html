@@ -3,409 +3,615 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Alquileres Montevideo · Comparador y Perfiles</title>
+    <title>Alquileres Montevideo · Comparador</title>
     <link rel="stylesheet" href="/vendor/leaflet.css" />
-    <link rel="stylesheet" href="/styles.css?v=10" />
+    <link rel="stylesheet" href="/styles.css?v=13" />
   </head>
   <body>
-    <header class="hero">
+    <header class="hero hero-compact">
       <div class="hero-inner">
         <div class="hero-top">
           <div>
             <p class="eyebrow">Montevideo · Vivienda Permanente</p>
             <h1>Comparador de alquileres</h1>
             <p class="subtitle">
-              Ejecutá perfiles guardados en <code>configs/searches.yaml</code>, compará fotos en grande y evaluá cada aviso por niveles de optimalidad.
+              InfoCasas · Gallito · CasasWeb — todo deduplicado, evaluado y listo para recorrer en mapa.
             </p>
           </div>
           <div class="hero-stats">
-            <div class="stat-pill"><span>Avisos</span><strong id="stat-total">0</strong></div>
+            <button id="hero-stat-listings" type="button" class="stat-pill stat-pill-btn">
+              <span>Avisos</span>
+              <strong id="stat-total">0</strong>
+            </button>
             <div class="stat-pill"><span>Barrios</span><strong id="stat-neighborhoods">0</strong></div>
             <div class="stat-pill"><span>Snapshots</span><strong id="stat-snapshots">0</strong></div>
-            <div class="stat-pill fav-pill"><span>Favoritas</span><strong id="fav-counter">❤️ 0</strong></div>
-            <button id="hero-geo-btn" type="button" class="stat-pill hero-map-btn">
-              <span>Explorar</span>
-              <strong>🗺️ Mapa (<span id="hero-geo-count">0</span>)</strong>
+            <button id="hero-fav-btn" type="button" class="stat-pill stat-pill-btn fav-pill">
+              <span>Favoritas</span>
+              <strong id="fav-counter">❤️ 0</strong>
+            </button>
+            <button id="hero-geo-btn" type="button" class="stat-pill stat-pill-btn hero-map-btn">
+              <span>En mapa</span>
+              <strong>🗺️ <span id="hero-geo-count">0</span></strong>
             </button>
           </div>
         </div>
       </div>
     </header>
 
+    <nav class="stepper-bar" aria-label="Pasos de trabajo">
+      <div class="stepper-inner" id="stepper-tabs" role="tablist">
+        <button type="button" class="step-tab" data-step="sources" role="tab">
+          <span class="step-num">1</span>
+          <span class="step-text">
+            <strong>📥 Traer avisos</strong>
+            <small>Actualizar portales</small>
+          </span>
+        </button>
+        <button type="button" class="step-tab" data-step="geo" role="tab">
+          <span class="step-num">2</span>
+          <span class="step-text">
+            <strong>📍 Mi mapa</strong>
+            <small><span id="step-geo-meta">Zonas y puntos clave</span></small>
+          </span>
+        </button>
+        <button type="button" class="step-tab active" data-step="explore" role="tab">
+          <span class="step-num">3</span>
+          <span class="step-text">
+            <strong>🔍 Explorar</strong>
+            <small><span id="step-explore-meta">Filtrar, mapa y fotos</span></small>
+          </span>
+        </button>
+        <button type="button" class="step-tab" data-step="favorites" role="tab">
+          <span class="step-num">4</span>
+          <span class="step-text">
+            <strong>❤️ Favoritas y IA <span id="step-fav-badge" class="step-badge">0</span></strong>
+            <small>Comparar y exportar</small>
+          </span>
+        </button>
+      </div>
+    </nav>
+
     <main class="container">
-      <section class="panel runner-panel" aria-label="Perfiles de búsqueda">
-        <div class="panel-header">
-          <div>
-            <h2>Perfiles de búsqueda</h2>
-            <p class="panel-sub">Guardados en <code>configs/searches.yaml</code> con filtros de portal + validación post-extracción.</p>
+      <!-- ================================================================= -->
+      <!-- PASO 1: TRAER AVISOS (SCRAPING SIMPLIFICADO)                       -->
+      <!-- ================================================================= -->
+      <section class="step-view" id="step-sources" hidden>
+        <section class="panel sync-hero-panel">
+          <div class="sync-hero-row">
+            <div>
+              <h2>📥 Paso 1 · Traer avisos de los portales</h2>
+              <p class="panel-sub">
+                Acá bajás publicaciones nuevas desde <strong>InfoCasas, Gallito y CasasWeb</strong> hacia tu base local.
+                Cuando ya tenés avisos cargados, pasá directo al <strong>Paso 3 (Explorar)</strong> para filtrarlos sin volver a descargar.
+              </p>
+            </div>
+            <div class="sync-hero-actions">
+              <label class="field small">
+                <span>Págs. por portal</span>
+                <input id="run-max-pages" type="number" min="1" max="100" value="5" />
+              </label>
+              <button id="run-all-btn" type="button" class="btn btn-primary btn-lg">🔄 Actualizar todos los portales</button>
+            </div>
           </div>
-          <div class="header-actions">
-            <button id="toggle-new-profile-btn" type="button" class="btn btn-secondary">+ Nuevo perfil</button>
-            <button id="clear-db-btn" type="button" class="btn btn-danger-ghost">Vaciar DB</button>
+          <p id="run-status" class="status-line" aria-live="polite"></p>
+        </section>
+
+        <section class="panel" aria-label="Búsquedas configuradas">
+          <div class="panel-header">
+            <div>
+              <h2>Búsquedas configuradas</h2>
+              <p class="panel-sub">Definí qué tipo de propiedades descargar (guardadas en <code>configs/searches.yaml</code>). Las marcadas como <strong>Activa</strong> corren juntas con "Actualizar todos".</p>
+            </div>
+            <div class="header-actions">
+              <button id="toggle-new-profile-btn" type="button" class="btn btn-primary btn-sm">+ Nueva búsqueda</button>
+              <button id="clear-db-btn" type="button" class="btn btn-danger-ghost btn-sm">Vaciar base local</button>
+            </div>
           </div>
-        </div>
 
-        <form id="run-form" class="runner-form">
-          <label class="field grow">
-            <span>Perfil guardado</span>
-            <select id="run-search" required></select>
-          </label>
-          <label class="field small">
-            <span>Máx. páginas</span>
-            <input id="run-max-pages" type="number" min="1" max="100" value="3" />
-          </label>
-          <div class="field actions run-actions-row">
-            <button id="run-submit" type="submit" class="btn btn-primary">Ejecutar perfil</button>
-            <button id="run-all-btn" type="button" class="btn btn-secondary" title="Ejecuta todos los perfiles habilitados (InfoCasas + Gallito)">▶ Ejecutar todos</button>
-          </div>
-        </form>
-
-        <div id="profile-summary" class="chips"></div>
-        <p id="run-status" class="status-line" aria-live="polite"></p>
-
-        <form id="new-profile-form" class="new-profile-box" hidden>
-          <h3>Guardar nuevo perfil en searches.yaml</h3>
-          <div class="filters-grid">
-            <label class="field">
-              <span>Nombre del perfil</span>
-              <input id="np-name" type="text" placeholder="ej. cordon_1dorm_hasta32k" required />
-            </label>
-            <label class="field">
-              <span>Portal</span>
-              <select id="np-source"></select>
-            </label>
-            <label class="field">
-              <span>Tipo de propiedad</span>
-              <select id="np-type">
-                <option value="apartamentos">Apartamentos</option>
-                <option value="casas">Casas</option>
-                <option value="inmuebles">Todos</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Dormitorios</span>
-              <select id="np-bedrooms">
-                <option value="">Cualquiera</option>
-                <option value="0">Monoambiente (0)</option>
-                <option value="1" selected>1 dormitorio</option>
-                <option value="2">2 dormitorios</option>
-                <option value="3">3 dormitorios</option>
-              </select>
-            </label>
-            <label class="field">
-              <span>Barrios (opcional, coma)</span>
-              <input id="np-neighborhood" type="text" placeholder="ej. pocitos, cordon, centro" />
-            </label>
-            <label class="field">
-              <span>Precio máx. (UYU equiv.)</span>
-              <input id="np-max-price" type="number" min="0" step="1000" placeholder="Sin límite" />
-            </label>
-            <label class="field">
-              <span>Excluir barrios (coma)</span>
-              <input id="np-exclude-neigh" type="text" placeholder="ej. cerro, colon" />
-            </label>
-            <label class="field">
-              <span>Máx. páginas</span>
-              <input id="np-max-pages" type="number" min="1" max="100" value="5" />
-            </label>
-          </div>
-          <div class="form-footer">
-            <button type="submit" class="btn btn-primary">Guardar perfil</button>
-            <button id="cancel-new-profile-btn" type="button" class="btn btn-secondary">Cancelar</button>
-          </div>
-        </form>
-      </section>
-
-      <section class="panel assistant-panel" aria-label="Asistente de prioridades">
-        <div class="panel-header">
-          <div>
-            <h2>¿Qué priorizás hoy?</h2>
-            <p class="panel-sub">Activá o desactivá prioridades para recalcular el <strong>% de afinidad</strong> de cada propiedad al instante.</p>
-          </div>
-          <button id="reset-prefs-btn" type="button" class="btn btn-secondary btn-sm">Modo balanceado</button>
-        </div>
-        <div id="pref-chips" class="pref-grid">
-          <button type="button" class="pref-chip active" data-pref="good_condition">✨ Buen estado / moderno</button>
-          <button type="button" class="pref-chip active" data-pref="bright">☀️ Luminoso / al frente</button>
-          <button type="button" class="pref-chip active" data-pref="best_price">💸 Precio justo</button>
-          <button type="button" class="pref-chip active" data-pref="low_expenses">🧾 Gastos bajos</button>
-          <button type="button" class="pref-chip" data-pref="good_m2">📐 Buen m²</button>
-          <button type="button" class="pref-chip" data-pref="garage">🚗 Garaje</button>
-          <button type="button" class="pref-chip" data-pref="ac">❄️ Aire acond.</button>
-          <button type="button" class="pref-chip" data-pref="terrace">🌿 Terraza / Balcón</button>
-          <button type="button" class="pref-chip" data-pref="pets">🐾 Mascotas</button>
-          <button type="button" class="pref-chip" data-pref="laundry">🧺 Lavadero</button>
-          <button type="button" class="pref-chip" data-pref="security">🛡️ Seguridad</button>
-          <button type="button" class="pref-chip" data-pref="furnished">🛋️ Amoblado</button>
-          <button type="button" class="pref-chip" data-pref="grill">🔥 Parrillero</button>
-        </div>
-      </section>
-
-      <section class="panel" aria-label="Filtros y niveles">
-        <div class="presets-bar">
-          <div class="presets-bar-left">
-            <span class="presets-label">🔖 Perfiles de filtros:</span>
-            <div id="filter-presets-list" class="presets-list"></div>
-          </div>
-          <button id="toggle-save-preset-btn" type="button" class="btn btn-secondary btn-sm">💾 Guardar filtros actuales</button>
-        </div>
-
-        <form id="save-preset-form" class="save-preset-box" hidden>
-          <input id="preset-name-input" type="text" placeholder="Nombre del perfil (ej. Mi búsqueda base, Solo Pocitos...)" required />
-          <label class="dedupe-toggle">
-            <input id="preset-default-check" type="checkbox" />
-            <span>Aplicar por defecto al abrir</span>
-          </label>
-          <button type="submit" class="btn btn-primary btn-sm">Guardar</button>
-          <button id="cancel-save-preset-btn" type="button" class="btn btn-secondary btn-sm">Cancelar</button>
-        </form>
-
-        <div class="tier-tabs" id="tier-tabs" role="tablist">
-          <button type="button" class="tier-btn active" data-tier="">Todos</button>
-          <button type="button" class="tier-btn tier-optimo" data-tier="optimo">🥇 Muy óptimo <span class="tier-count" id="tc-optimo">0</span></button>
-          <button type="button" class="tier-btn tier-bueno" data-tier="bueno">✓ Buena opción <span class="tier-count" id="tc-bueno">0</span></button>
-          <button type="button" class="tier-btn tier-aceptable" data-tier="aceptable">⚖️ Aceptable <span class="tier-count" id="tc-aceptable">0</span></button>
-          <button type="button" class="tier-btn tier-revisar" data-tier="revisar">⚠️ Revisar <span class="tier-count" id="tc-revisar">0</span></button>
-          <button type="button" class="tier-btn tier-favs" data-tier="favs">❤️ Favoritas <span class="tier-count" id="tc-favs">0</span></button>
-          <button type="button" class="tier-btn tier-disc" data-tier="disc">🗑️ Descartadas <span class="tier-count" id="tc-disc">0</span></button>
-        </div>
-
-        <div class="filters-grid">
-          <label class="field grow">
-            <span>Buscar texto</span>
-            <input id="filter-q" type="search" placeholder="Título, barrio, dirección o descripción..." />
-          </label>
-          <label class="field">
-            <span>Portal</span>
-            <select id="filter-source"><option value="">Todos</option></select>
-          </label>
-          <label class="field">
-            <span>Barrio</span>
-            <select id="filter-neighborhood"><option value="">Todos</option></select>
-          </label>
-          <label class="field">
-            <span>Tipo</span>
-            <select id="filter-type"><option value="">Todos</option></select>
-          </label>
-          <label class="field">
-            <span>Dormitorios</span>
-            <select id="filter-bedrooms"><option value="">Todos</option></select>
-          </label>
-          <label class="field">
-            <span>Moneda</span>
-            <select id="filter-currency"><option value="">Todas</option></select>
-          </label>
-          <label class="field">
-            <span>Total máx. (UYU)</span>
-            <input id="filter-max-price" type="number" min="0" step="1000" placeholder="Sin límite" />
-          </label>
-          <label class="field">
-            <span>Ordenar por</span>
-            <select id="filter-sort">
-              <option value="match">Mayor afinidad</option>
-              <option value="ai_desc">Mejor puntaje visual IA</option>
-              <option value="score">Mejor nivel base</option>
-              <option value="price_asc">Menor costo total</option>
-              <option value="price_desc">Mayor costo total</option>
-              <option value="area_desc">Mayor m²</option>
-              <option value="poi_asc">Más cerca de punto clave</option>
-              <option value="recent">Más recientes</option>
-            </select>
-          </label>
-          <div class="field actions filter-actions-row">
-            <button id="toggle-more-filters-btn" type="button" class="btn btn-secondary" aria-expanded="false">
-              ⚙️ Más filtros <span id="more-filters-badge" class="filter-badge" hidden>0</span> <span id="more-filters-arrow">▾</span>
-            </button>
-            <button id="reset-filters-btn" type="button" class="btn btn-secondary">Limpiar</button>
-          </div>
-        </div>
-
-        <div id="more-filters-drawer" class="more-filters-drawer" hidden>
-          <div class="more-filters-section">
-            <h3 class="more-filters-title">Presupuesto, tamaño y edificio</h3>
+          <form id="new-profile-form" class="new-profile-box" hidden>
+            <h3>Crear nueva búsqueda de descarga</h3>
+            <p class="panel-sub" style="margin:0">Elegí tus criterios una sola vez y tildá en qué portales querés buscar.</p>
             <div class="filters-grid">
               <label class="field">
-                <span>Total mín. (UYU)</span>
-                <input id="ef-min-price" type="number" min="0" step="1000" placeholder="Sin mín." />
+                <span>Nombre corto</span>
+                <input id="np-name" type="text" placeholder="ej. mono_mvd o 1dorm_pocitos" required />
               </label>
               <label class="field">
-                <span>Gastos comunes máx. (UYU)</span>
-                <input id="ef-max-gc" type="number" min="0" step="500" placeholder="Sin límite" />
+                <span>Tipo de propiedad</span>
+                <select id="np-type">
+                  <option value="apartamentos">Apartamentos</option>
+                  <option value="casas">Casas</option>
+                  <option value="inmuebles">Todos</option>
+                </select>
               </label>
               <label class="field">
-                <span>m² mínimos</span>
-                <input id="ef-min-area" type="number" min="0" step="5" placeholder="ej. 30" />
+                <span>Dormitorios</span>
+                <select id="np-bedrooms">
+                  <option value="">Cualquiera</option>
+                  <option value="0" selected>Monoambiente (0)</option>
+                  <option value="1">1 dormitorio</option>
+                  <option value="2">2 dormitorios</option>
+                  <option value="3">3 dormitorios</option>
+                </select>
               </label>
               <label class="field">
-                <span>m² máximos</span>
-                <input id="ef-max-area" type="number" min="0" step="5" placeholder="Sin máx." />
+                <span>Barrios (opcional, coma)</span>
+                <input id="np-neighborhood" type="text" placeholder="ej. pocitos, cordon, buceo" />
               </label>
               <label class="field">
-                <span>Estado / Condición</span>
-                <select id="ef-condition"><option value="">Cualquiera</option></select>
-              </label>
-              <label class="field">
-                <span>Disposición</span>
-                <select id="ef-disposition"><option value="">Cualquiera</option></select>
-              </label>
-              <label class="field">
-                <span>Año construcción mín.</span>
-                <input id="ef-min-year" type="number" min="1900" max="2035" step="1" placeholder="ej. 2015" />
+                <span>Precio máx. (UYU equiv.)</span>
+                <input id="np-max-price" type="number" min="0" step="1000" placeholder="ej. 25000" />
               </label>
               <label class="field">
                 <span>Excluir barrios (coma)</span>
-                <input id="ef-exclude-neigh" type="text" placeholder="ej. centro, aguada" />
+                <input id="np-exclude-neigh" type="text" placeholder="ej. cerro, colon" />
               </label>
               <label class="field">
-                <span>📍 Dist. máx. punto clave (m)</span>
-                <input id="ef-max-poi-m" type="number" min="100" step="100" placeholder="ej. 1500" />
+                <span>Máx. páginas</span>
+                <input id="np-max-pages" type="number" min="1" max="100" value="5" />
               </label>
             </div>
-          </div>
+            <div class="sources-check-row">
+              <span class="presets-label">Portales donde crearla:</span>
+              <div id="np-sources-checks" class="more-filters-toggles"></div>
+            </div>
+            <div class="form-footer">
+              <button type="submit" class="btn btn-primary">Guardar búsqueda</button>
+              <button id="cancel-new-profile-btn" type="button" class="btn btn-secondary">Cancelar</button>
+            </div>
+          </form>
 
-          <div class="more-filters-section">
-            <h3 class="more-filters-title">Evaluación y fotos mínimas</h3>
-            <div class="filters-grid">
-              <label class="field">
-                <span>✨ Estado mín. (0–10)</span>
-                <select id="ef-min-estado">
-                  <option value="">Cualquiera</option>
-                  <option value="6.5">≥ 6.5 (Bueno+)</option>
-                  <option value="7.5">≥ 7.5 (Muy bueno+)</option>
-                  <option value="8.5">≥ 8.5 (Excelente / Nuevo)</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>☀️ Luz mín. (0–10)</span>
-                <select id="ef-min-luz">
-                  <option value="">Cualquiera</option>
-                  <option value="6.5">≥ 6.5</option>
-                  <option value="7.5">≥ 7.5 (Luminoso+)</option>
-                  <option value="8.5">≥ 8.5 (Muy luminoso)</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>🎯 Afinidad mín. (%)</span>
-                <select id="ef-min-match">
-                  <option value="">Cualquiera</option>
-                  <option value="60">≥ 60%</option>
-                  <option value="70">≥ 70%</option>
-                  <option value="80">≥ 80%</option>
-                </select>
-              </label>
-              <label class="field">
-                <span>📸 Fotos mínimas</span>
-                <select id="ef-min-photos">
-                  <option value="">Cualquiera</option>
-                  <option value="1">Con al menos 1 foto</option>
-                  <option value="5">5 o más fotos</option>
-                  <option value="10">10 o más fotos</option>
-                </select>
-              </label>
-            </div>
-          </div>
+          <div id="searches-cards" class="searches-grid"></div>
+        </section>
 
-          <div class="more-filters-section">
-            <h3 class="more-filters-title">Garantías aceptadas (acepta al menos una)</h3>
-            <div id="ef-guarantees" class="req-chips">
-              <button type="button" class="req-chip" data-guarantee="ANDA">🛡️ ANDA</button>
-              <button type="button" class="req-chip" data-guarantee="CGN">🏛️ CGN</button>
-              <button type="button" class="req-chip" data-guarantee="Porto">🟦 Porto</button>
-              <button type="button" class="req-chip" data-guarantee="Sura">🟩 Sura</button>
-              <button type="button" class="req-chip" data-guarantee="Mapfre">🟥 Mapfre</button>
-              <button type="button" class="req-chip" data-guarantee="Sancor">🟨 Sancor</button>
-              <button type="button" class="req-chip" data-guarantee="Fideciu">📋 Fideciu</button>
-              <button type="button" class="req-chip" data-guarantee="BHU / Depósito">🏦 BHU / Depósito</button>
-              <button type="button" class="req-chip" data-guarantee="Propiedad">🏠 Propiedad</button>
-              <button type="button" class="req-chip" data-guarantee="Aseguradoras">📑 Aseguradoras</button>
-            </div>
+        <section class="panel runs-history" aria-label="Últimas corridas">
+          <h2>Últimas actualizaciones</h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>#</th>
+                  <th>Búsqueda</th>
+                  <th>Portal</th>
+                  <th>Estado</th>
+                  <th>Encontrados</th>
+                  <th>Filtrados</th>
+                  <th>Nuevos</th>
+                  <th>Errores</th>
+                  <th>Fecha</th>
+                </tr>
+              </thead>
+              <tbody id="runs-tbody">
+                <tr><td colspan="9" class="muted">Sin corridas registradas.</td></tr>
+              </tbody>
+            </table>
           </div>
-
-          <div class="more-filters-section">
-            <h3 class="more-filters-title">Requisitos obligatorios (filtra solo los que tienen)</h3>
-            <div id="ef-amenities" class="req-chips">
-              <button type="button" class="req-chip" data-amenity="Garaje">🚗 Garaje</button>
-              <button type="button" class="req-chip" data-amenity="Aire acond.">❄️ Aire acond.</button>
-              <button type="button" class="req-chip" data-amenity="Terraza / Balcón">🌿 Terraza / Balcón</button>
-              <button type="button" class="req-chip" data-amenity="Mascotas">🐾 Mascotas</button>
-              <button type="button" class="req-chip" data-amenity="Lavadero / Laundry">🧺 Lavadero</button>
-              <button type="button" class="req-chip" data-amenity="Seguridad / Portería">🛡️ Seguridad</button>
-              <button type="button" class="req-chip" data-amenity="Amoblado">🛋️ Amoblado</button>
-              <button type="button" class="req-chip" data-amenity="Parrillero / Barbacoa">🔥 Parrillero</button>
-              <button type="button" class="req-chip" data-amenity="A estrenar">✨ A estrenar</button>
-              <button type="button" class="req-chip" data-amenity="Patio">🪴 Patio</button>
-              <button type="button" class="req-chip" data-amenity="Gimnasio">🏋️ Gimnasio</button>
-            </div>
-          </div>
-
-          <div class="more-filters-footer">
-            <div class="more-filters-toggles">
-              <label class="dedupe-toggle">
-                <input id="ef-only-new" type="checkbox" />
-                <span>🆕 Solo nuevos (48h)</span>
-              </label>
-              <label class="dedupe-toggle">
-                <input id="ef-only-price-drop" type="checkbox" />
-                <span>📉 Bajaron de precio</span>
-              </label>
-              <label class="dedupe-toggle">
-                <input id="ef-only-with-gc" type="checkbox" />
-                <span>Solo con GC informados</span>
-              </label>
-              <label class="dedupe-toggle">
-                <input id="ef-no-alerts" type="checkbox" />
-                <span>Sin alertas</span>
-              </label>
-              <label class="dedupe-toggle">
-                <input id="ef-only-with-coords" type="checkbox" />
-                <span>Solo con ubicación</span>
-              </label>
-              <label class="dedupe-toggle">
-                <input id="ef-multi-portal" type="checkbox" />
-                <span>En 2+ portales</span>
-              </label>
-            </div>
-            <button id="clear-extra-filters-btn" type="button" class="btn btn-secondary btn-sm">Limpiar filtros extra</button>
-          </div>
-        </div>
+        </section>
       </section>
 
-      <section class="toolbar">
-        <div class="toolbar-left">
-          <div class="view-mode-tabs" id="view-mode-tabs" role="tablist" aria-label="Modo de vista">
-            <button type="button" class="view-mode-btn" data-view="cards">🗂️ Tarjetas</button>
-            <button type="button" class="view-mode-btn" data-view="map">🗺️ Mapa</button>
-            <button type="button" class="view-mode-btn active" data-view="both">🗂️ + 🗺️ Ambos</button>
+      <!-- ================================================================= -->
+      <!-- PASO 2: CONFIGURAR MAPA (ZONAS A EVITAR + PUNTOS CLAVE)            -->
+      <!-- ================================================================= -->
+      <section class="step-view" id="step-geo" hidden>
+        <section class="panel map-explorer-panel" aria-label="Configurar zonas y puntos clave">
+          <div class="panel-header">
+            <div>
+              <h2>📍 Paso 2 · Configurá tu mapa de Montevideo</h2>
+              <p class="panel-sub">
+                Marcá tus <strong>🚫 Zonas a evitar</strong> (para ocultar o penalizar avisos ahí) y tus <strong>⭐ Puntos clave</strong> (trabajo, facultad, rambla) para calcular minutos a pie en cada departamento.
+              </p>
+            </div>
+            <button type="button" class="btn btn-primary btn-sm" data-goto-step="explore">Ir al Paso 3 · Explorar →</button>
           </div>
-          <p id="results-info">Cargando...</p>
-          <label class="dedupe-toggle">
-            <input id="toggle-dedupe" type="checkbox" checked />
-            <span>Agrupar duplicados</span>
-          </label>
-          <label class="dedupe-toggle">
-            <input id="toggle-hide-avoid" type="checkbox" checked />
-            <span>Ocultar zonas a evitar</span>
-          </label>
-          <button id="toggle-geo-btn" type="button" class="btn btn-secondary btn-sm">🚫 Zonas a evitar (<span id="geo-btn-count">0</span>)</button>
-          <button id="open-compare-btn" type="button" class="btn btn-secondary btn-sm" disabled>📊 Comparar favoritas (0)</button>
-          <button id="open-export-btn" type="button" class="btn btn-secondary btn-sm">📦 Exportar / IA</button>
-          <button id="open-triage-btn" type="button" class="btn btn-primary btn-sm">⚡ Revisar fotos rápido</button>
-        </div>
-        <div class="pager" id="pager">
-          <button id="prev-page" type="button" class="btn btn-secondary" disabled>Anterior</button>
-          <span id="page-indicator">Página 1</span>
-          <button id="next-page" type="button" class="btn btn-secondary" disabled>Siguiente</button>
-        </div>
+
+          <div class="map-explorer-header">
+            <div class="map-mode-tabs" id="setup-mode-tabs" role="tablist">
+              <button type="button" class="tier-btn active" data-setup-mode="avoid">🚫 Zonas a evitar <span class="tier-count" id="map-avoid-count">0</span></button>
+              <button type="button" class="tier-btn" data-setup-mode="poi">⭐ Puntos clave <span class="tier-count" id="map-poi-count">0</span></button>
+            </div>
+            <button id="setup-fit-btn" type="button" class="btn btn-secondary btn-sm">🎯 Centrar Montevideo</button>
+          </div>
+
+          <div class="geo-layout map-explorer-layout">
+            <div class="geo-map-wrap">
+              <div id="setup-map" class="geo-map drawing-mode" style="height: 580px; min-height: 580px; width: 100%;"></div>
+              <p id="setup-map-hint" class="geo-hint">Hacé clic en el mapa para ubicar el centro de la zona a evitar.</p>
+            </div>
+
+            <div class="geo-sidebar map-sidebar">
+              <!-- Herramientas de Zonas a evitar -->
+              <div id="geo-avoid-tools" class="geo-avoid-tools">
+                <div class="geo-mode-tabs" id="geo-mode-tabs">
+                  <button type="button" class="tier-btn active" data-geo-mode="circle">📍 Punto + radio</button>
+                  <button type="button" class="tier-btn" data-geo-mode="polygon">⬟ Dibujar polígono</button>
+                </div>
+
+                <form id="geo-form" class="geo-form">
+                  <label class="field">
+                    <span>Nombre de la zona</span>
+                    <input id="geo-name" type="text" placeholder="ej. Esquina ruidosa / Zona a evitar" required />
+                  </label>
+
+                  <div id="geo-circle-fields" class="geo-subfields">
+                    <label class="field">
+                      <span>Radio: <strong id="geo-radius-label">400 m</strong></span>
+                      <input id="geo-radius" type="range" min="100" max="2000" step="50" value="400" />
+                    </label>
+                    <div class="geo-coords-row">
+                      <label class="field">
+                        <span>Latitud</span>
+                        <input id="geo-lat" type="number" step="0.000001" placeholder="-34.9011" />
+                      </label>
+                      <label class="field">
+                        <span>Longitud</span>
+                        <input id="geo-lon" type="number" step="0.000001" placeholder="-56.1645" />
+                      </label>
+                    </div>
+                  </div>
+
+                  <div id="geo-polygon-fields" class="geo-subfields" hidden>
+                    <p id="geo-poly-count" class="panel-sub">Puntos marcados: 0 (mínimo 3 clics en el mapa)</p>
+                    <div class="header-actions">
+                      <button id="geo-poly-undo" type="button" class="btn btn-secondary btn-sm">↩ Deshacer punto</button>
+                      <button id="geo-poly-clear" type="button" class="btn btn-secondary btn-sm">Limpiar trazo</button>
+                    </div>
+                  </div>
+
+                  <label class="field">
+                    <span>Motivo (opcional)</span>
+                    <input id="geo-reason" type="text" placeholder="ej. Mucho ruido / lejos del ómnibus" />
+                  </label>
+
+                  <button id="geo-save-btn" type="submit" class="btn btn-primary">Guardar zona a evitar</button>
+                  <p id="geo-status" class="status-line" aria-live="polite"></p>
+                </form>
+
+                <div class="geo-saved">
+                  <h3>Zonas guardadas (<span id="geo-saved-count">0</span>)</h3>
+                  <ul id="geo-zones-list" class="geo-zones-list">
+                    <li class="muted">Todavía no cargaste zonas a evitar.</li>
+                  </ul>
+                </div>
+              </div>
+
+              <!-- Herramientas de Puntos clave -->
+              <div id="geo-poi-tools" class="geo-avoid-tools" hidden>
+                <form id="poi-form" class="geo-form">
+                  <h3>⭐ Nuevo punto clave</h3>
+                  <p class="panel-sub" style="margin:0">Hacé clic en el mapa para ubicar tu trabajo, facultad o referencia. Calculamos distancia y minutos a pie en cada aviso.</p>
+                  <label class="field">
+                    <span>Nombre</span>
+                    <input id="poi-name" type="text" placeholder="ej. Trabajo / Facultad / Rambla" required />
+                  </label>
+                  <label class="field">
+                    <span>Categoría</span>
+                    <select id="poi-category">
+                      <option value="Trabajo">💼 Trabajo</option>
+                      <option value="Estudio">🎓 Estudio</option>
+                      <option value="Transporte">🚌 Transporte</option>
+                      <option value="Otro">⭐ Otro</option>
+                    </select>
+                  </label>
+                  <div class="geo-coords-row">
+                    <label class="field">
+                      <span>Latitud</span>
+                      <input id="poi-lat" type="number" step="0.000001" placeholder="-34.9060" />
+                    </label>
+                    <label class="field">
+                      <span>Longitud</span>
+                      <input id="poi-lon" type="number" step="0.000001" placeholder="-56.1860" />
+                    </label>
+                  </div>
+                  <label class="field">
+                    <span>Notas (opcional)</span>
+                    <input id="poi-notes" type="text" placeholder="ej. Oficina en Ciudad Vieja" />
+                  </label>
+                  <button id="poi-save-btn" type="submit" class="btn btn-primary">Guardar punto clave</button>
+                  <p id="poi-status" class="status-line" aria-live="polite"></p>
+                </form>
+
+                <div class="geo-saved">
+                  <h3>Puntos clave guardados (<span id="poi-saved-count">0</span>)</h3>
+                  <ul id="poi-list" class="geo-zones-list">
+                    <li class="muted">Todavía no cargaste puntos clave.</li>
+                  </ul>
+                </div>
+              </div>
+            </div>
+          </div>
+        </section>
       </section>
 
-      <section class="panel map-explorer-panel" id="geo-panel" aria-label="Mapa interactivo de alquileres">
-        <div class="map-explorer-header">
-          <div class="map-mode-tabs" id="map-mode-tabs" role="tablist">
-            <button type="button" class="tier-btn active" data-map-mode="explore">🔍 Explorar alquileres</button>
-            <button type="button" class="tier-btn" data-map-mode="poi">⭐ Puntos clave <span class="tier-count" id="map-poi-count">0</span></button>
-            <button type="button" class="tier-btn" data-map-mode="avoid">🚫 Editar zonas a evitar <span class="tier-count" id="map-avoid-count">0</span></button>
+      <!-- ================================================================= -->
+      <!-- PASO 3: EXPLORAR Y FILTRAR (PANTALLA PRINCIPAL DE BÚSQUEDA)        -->
+      <!-- ================================================================= -->
+      <section class="step-view" id="step-explore">
+        <section class="panel" aria-label="Filtros y vistas guardadas">
+          <div class="presets-bar">
+            <div class="presets-bar-left">
+              <span class="presets-label">🔖 Vistas guardadas:</span>
+              <div id="filter-presets-list" class="presets-list"></div>
+            </div>
+            <div class="header-actions">
+              <button id="toggle-prefs-btn" type="button" class="btn btn-secondary btn-sm" aria-expanded="false">
+                🎯 Prioridades (<span id="prefs-active-count">4</span>) <span id="prefs-arrow">▾</span>
+              </button>
+              <button id="toggle-save-preset-btn" type="button" class="btn btn-secondary btn-sm">💾 Guardar vista actual</button>
+            </div>
           </div>
-          <div class="map-header-right">
+
+          <form id="save-preset-form" class="save-preset-box" hidden>
+            <input id="preset-name-input" type="text" placeholder="Nombre de la vista (ej. Mi búsqueda base, Solo Pocitos...)" required />
+            <label class="dedupe-toggle">
+              <input id="preset-default-check" type="checkbox" />
+              <span>Aplicar por defecto al abrir</span>
+            </label>
+            <button type="submit" class="btn btn-primary btn-sm">Guardar</button>
+            <button id="cancel-save-preset-btn" type="button" class="btn btn-secondary btn-sm">Cancelar</button>
+          </form>
+
+          <div id="prefs-drawer" class="prefs-drawer" hidden>
+            <div class="panel-header">
+              <span class="panel-sub" style="margin:0">Activá o desactivá qué te importa más para recalcular el <strong>% de afinidad</strong> al instante:</span>
+              <button id="reset-prefs-btn" type="button" class="btn btn-secondary btn-sm">Modo balanceado</button>
+            </div>
+            <div id="pref-chips" class="pref-grid">
+              <button type="button" class="pref-chip active" data-pref="good_condition">✨ Buen estado / moderno</button>
+              <button type="button" class="pref-chip active" data-pref="bright">☀️ Luminoso / al frente</button>
+              <button type="button" class="pref-chip active" data-pref="best_price">💸 Precio justo</button>
+              <button type="button" class="pref-chip active" data-pref="low_expenses">🧾 Gastos bajos</button>
+              <button type="button" class="pref-chip" data-pref="good_m2">📐 Buen m²</button>
+              <button type="button" class="pref-chip" data-pref="garage">🚗 Garaje</button>
+              <button type="button" class="pref-chip" data-pref="ac">❄️ Aire acond.</button>
+              <button type="button" class="pref-chip" data-pref="terrace">🌿 Terraza / Balcón</button>
+              <button type="button" class="pref-chip" data-pref="pets">🐾 Mascotas</button>
+              <button type="button" class="pref-chip" data-pref="laundry">🧺 Lavadero</button>
+              <button type="button" class="pref-chip" data-pref="security">🛡️ Seguridad</button>
+              <button type="button" class="pref-chip" data-pref="furnished">🛋️ Amoblado</button>
+              <button type="button" class="pref-chip" data-pref="grill">🔥 Parrillero</button>
+            </div>
+          </div>
+
+          <div class="tier-tabs" id="tier-tabs" role="tablist">
+            <button type="button" class="tier-btn active" data-tier="">Todos</button>
+            <button type="button" class="tier-btn tier-optimo" data-tier="optimo">🥇 Muy óptimo <span class="tier-count" id="tc-optimo">0</span></button>
+            <button type="button" class="tier-btn tier-bueno" data-tier="bueno">✓ Buena opción <span class="tier-count" id="tc-bueno">0</span></button>
+            <button type="button" class="tier-btn tier-aceptable" data-tier="aceptable">⚖️ Aceptable <span class="tier-count" id="tc-aceptable">0</span></button>
+            <button type="button" class="tier-btn tier-revisar" data-tier="revisar">⚠️ Revisar <span class="tier-count" id="tc-revisar">0</span></button>
+            <button type="button" class="tier-btn tier-favs" data-tier="favs">❤️ Favoritas <span class="tier-count" id="tc-favs">0</span></button>
+            <button type="button" class="tier-btn tier-disc" data-tier="disc">🗑️ Descartadas <span class="tier-count" id="tc-disc">0</span></button>
+          </div>
+
+          <div id="explore-fav-lists-bar" class="fav-lists-subbar" hidden></div>
+
+          <div class="filters-grid">
+            <label class="field grow">
+              <span>Buscar texto</span>
+              <input id="filter-q" type="search" placeholder="Título, barrio, dirección o descripción..." />
+            </label>
+            <label class="field">
+              <span>Portal</span>
+              <select id="filter-source"><option value="">Todos</option></select>
+            </label>
+            <label class="field">
+              <span>Barrio</span>
+              <select id="filter-neighborhood"><option value="">Todos</option></select>
+            </label>
+            <label class="field">
+              <span>Tipo</span>
+              <select id="filter-type"><option value="">Todos</option></select>
+            </label>
+            <label class="field">
+              <span>Dormitorios</span>
+              <select id="filter-bedrooms"><option value="">Todos</option></select>
+            </label>
+            <label class="field">
+              <span>Moneda</span>
+              <select id="filter-currency"><option value="">Todas</option></select>
+            </label>
+            <label class="field">
+              <span>Total máx. (UYU)</span>
+              <input id="filter-max-price" type="number" min="0" step="1000" placeholder="Sin límite" />
+            </label>
+            <label class="field">
+              <span>Ordenar por</span>
+              <select id="filter-sort">
+                <option value="match">Mayor afinidad</option>
+                <option value="ai_desc">Mejor puntaje visual IA</option>
+                <option value="score">Mejor nivel base</option>
+                <option value="price_asc">Menor costo total</option>
+                <option value="price_desc">Mayor costo total</option>
+                <option value="area_desc">Mayor m²</option>
+                <option value="poi_asc">Más cerca de punto clave</option>
+                <option value="recent">Más recientes</option>
+              </select>
+            </label>
+            <div class="field actions filter-actions-row">
+              <button id="toggle-more-filters-btn" type="button" class="btn btn-secondary" aria-expanded="false">
+                ⚙️ Más filtros <span id="more-filters-badge" class="filter-badge" hidden>0</span> <span id="more-filters-arrow">▾</span>
+              </button>
+              <button id="reset-filters-btn" type="button" class="btn btn-secondary">Limpiar</button>
+            </div>
+          </div>
+
+          <div id="more-filters-drawer" class="more-filters-drawer" hidden>
+            <div class="more-filters-section">
+              <h3 class="more-filters-title">Presupuesto, tamaño y edificio</h3>
+              <div class="filters-grid">
+                <label class="field">
+                  <span>Total mín. (UYU)</span>
+                  <input id="ef-min-price" type="number" min="0" step="1000" placeholder="Sin mín." />
+                </label>
+                <label class="field">
+                  <span>Gastos comunes máx. (UYU)</span>
+                  <input id="ef-max-gc" type="number" min="0" step="500" placeholder="Sin límite" />
+                </label>
+                <label class="field">
+                  <span>m² mínimos</span>
+                  <input id="ef-min-area" type="number" min="0" step="5" placeholder="ej. 30" />
+                </label>
+                <label class="field">
+                  <span>m² máximos</span>
+                  <input id="ef-max-area" type="number" min="0" step="5" placeholder="Sin máx." />
+                </label>
+                <label class="field">
+                  <span>Estado / Condición</span>
+                  <select id="ef-condition"><option value="">Cualquiera</option></select>
+                </label>
+                <label class="field">
+                  <span>Disposición</span>
+                  <select id="ef-disposition"><option value="">Cualquiera</option></select>
+                </label>
+                <label class="field">
+                  <span>Año construcción mín.</span>
+                  <input id="ef-min-year" type="number" min="1900" max="2035" step="1" placeholder="ej. 2015" />
+                </label>
+                <label class="field">
+                  <span>Excluir barrios (coma)</span>
+                  <input id="ef-exclude-neigh" type="text" placeholder="ej. centro, aguada" />
+                </label>
+                <label class="field">
+                  <span>📍 Dist. máx. punto clave (m)</span>
+                  <input id="ef-max-poi-m" type="number" min="100" step="100" placeholder="ej. 1500" />
+                </label>
+              </div>
+            </div>
+
+            <div class="more-filters-section">
+              <h3 class="more-filters-title">Evaluación y fotos mínimas</h3>
+              <div class="filters-grid">
+                <label class="field">
+                  <span>✨ Estado mín. (0–10)</span>
+                  <select id="ef-min-estado">
+                    <option value="">Cualquiera</option>
+                    <option value="6.5">≥ 6.5 (Bueno+)</option>
+                    <option value="7.5">≥ 7.5 (Muy bueno+)</option>
+                    <option value="8.5">≥ 8.5 (Excelente / Nuevo)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>☀️ Luz mín. (0–10)</span>
+                  <select id="ef-min-luz">
+                    <option value="">Cualquiera</option>
+                    <option value="6.5">≥ 6.5</option>
+                    <option value="7.5">≥ 7.5 (Luminoso+)</option>
+                    <option value="8.5">≥ 8.5 (Muy luminoso)</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>🎯 Afinidad mín. (%)</span>
+                  <select id="ef-min-match">
+                    <option value="">Cualquiera</option>
+                    <option value="60">≥ 60%</option>
+                    <option value="70">≥ 70%</option>
+                    <option value="80">≥ 80%</option>
+                  </select>
+                </label>
+                <label class="field">
+                  <span>📸 Fotos mínimas</span>
+                  <select id="ef-min-photos">
+                    <option value="">Cualquiera</option>
+                    <option value="1">Con al menos 1 foto</option>
+                    <option value="5">5 o más fotos</option>
+                    <option value="10">10 o más fotos</option>
+                  </select>
+                </label>
+              </div>
+            </div>
+
+            <div class="more-filters-section">
+              <h3 class="more-filters-title">Garantías aceptadas (acepta al menos una)</h3>
+              <div id="ef-guarantees" class="req-chips">
+                <button type="button" class="req-chip" data-guarantee="ANDA">🛡️ ANDA</button>
+                <button type="button" class="req-chip" data-guarantee="CGN">🏛️ CGN</button>
+                <button type="button" class="req-chip" data-guarantee="Porto">🟦 Porto</button>
+                <button type="button" class="req-chip" data-guarantee="Sura">🟩 Sura</button>
+                <button type="button" class="req-chip" data-guarantee="Mapfre">🟥 Mapfre</button>
+                <button type="button" class="req-chip" data-guarantee="Sancor">🟨 Sancor</button>
+                <button type="button" class="req-chip" data-guarantee="Fideciu">📋 Fideciu</button>
+                <button type="button" class="req-chip" data-guarantee="BHU / Depósito">🏦 BHU / Depósito</button>
+                <button type="button" class="req-chip" data-guarantee="Propiedad">🏠 Propiedad</button>
+                <button type="button" class="req-chip" data-guarantee="Aseguradoras">📑 Aseguradoras</button>
+              </div>
+            </div>
+
+            <div class="more-filters-section">
+              <h3 class="more-filters-title">Requisitos obligatorios (filtra solo los que tienen)</h3>
+              <div id="ef-amenities" class="req-chips">
+                <button type="button" class="req-chip" data-amenity="Garaje">🚗 Garaje</button>
+                <button type="button" class="req-chip" data-amenity="Aire acond.">❄️ Aire acond.</button>
+                <button type="button" class="req-chip" data-amenity="Terraza / Balcón">🌿 Terraza / Balcón</button>
+                <button type="button" class="req-chip" data-amenity="Mascotas">🐾 Mascotas</button>
+                <button type="button" class="req-chip" data-amenity="Lavadero / Laundry">🧺 Lavadero</button>
+                <button type="button" class="req-chip" data-amenity="Seguridad / Portería">🛡️ Seguridad</button>
+                <button type="button" class="req-chip" data-amenity="Amoblado">🛋️ Amoblado</button>
+                <button type="button" class="req-chip" data-amenity="Parrillero / Barbacoa">🔥 Parrillero</button>
+                <button type="button" class="req-chip" data-amenity="A estrenar">✨ A estrenar</button>
+                <button type="button" class="req-chip" data-amenity="Patio">🪴 Patio</button>
+                <button type="button" class="req-chip" data-amenity="Gimnasio">🏋️ Gimnasio</button>
+              </div>
+            </div>
+
+            <div class="more-filters-footer">
+              <div class="more-filters-toggles">
+                <label class="dedupe-toggle">
+                  <input id="ef-only-new" type="checkbox" />
+                  <span>🆕 Solo nuevos (48h)</span>
+                </label>
+                <label class="dedupe-toggle">
+                  <input id="ef-only-price-drop" type="checkbox" />
+                  <span>📉 Bajaron de precio</span>
+                </label>
+                <label class="dedupe-toggle">
+                  <input id="ef-only-with-gc" type="checkbox" />
+                  <span>Solo con GC informados</span>
+                </label>
+                <label class="dedupe-toggle">
+                  <input id="ef-no-alerts" type="checkbox" />
+                  <span>Sin alertas</span>
+                </label>
+                <label class="dedupe-toggle">
+                  <input id="ef-only-with-coords" type="checkbox" />
+                  <span>Solo con ubicación</span>
+                </label>
+                <label class="dedupe-toggle">
+                  <input id="ef-multi-portal" type="checkbox" />
+                  <span>En 2+ portales</span>
+                </label>
+              </div>
+              <button id="clear-extra-filters-btn" type="button" class="btn btn-secondary btn-sm">Limpiar filtros extra</button>
+            </div>
+          </div>
+        </section>
+
+        <section class="toolbar">
+          <div class="toolbar-left">
+            <div class="view-mode-tabs" id="view-mode-tabs" role="tablist" aria-label="Modo de vista">
+              <button type="button" class="view-mode-btn" data-view="cards">🗂️ Tarjetas</button>
+              <button type="button" class="view-mode-btn" data-view="map">🗺️ Mapa</button>
+              <button type="button" class="view-mode-btn active" data-view="both">🗂️ + 🗺️ Ambos</button>
+            </div>
+            <p id="results-info">Cargando...</p>
+            <label class="dedupe-toggle">
+              <input id="toggle-dedupe" type="checkbox" checked />
+              <span>Agrupar duplicados</span>
+            </label>
+            <label class="dedupe-toggle">
+              <input id="toggle-hide-avoid" type="checkbox" checked />
+              <span>Ocultar zonas a evitar</span>
+            </label>
+            <button id="open-export-filtered-btn" type="button" class="btn btn-secondary btn-sm">📦 Exportar filtrados / IA</button>
+            <button id="open-triage-btn" type="button" class="btn btn-primary btn-sm">⚡ Revisar fotos rápido</button>
+          </div>
+          <div class="pager" id="pager">
+            <button id="prev-page" type="button" class="btn btn-secondary" disabled>Anterior</button>
+            <span id="page-indicator">Página 1</span>
+            <button id="next-page" type="button" class="btn btn-secondary" disabled>Siguiente</button>
+          </div>
+        </section>
+
+        <section class="panel map-explorer-panel" id="geo-panel" aria-label="Mapa interactivo de alquileres">
+          <div class="map-explorer-header">
             <div class="map-legend" aria-label="Referencias de color">
               <span class="legend-item"><span class="legend-dot dot-optimo"></span>Óptimo</span>
               <span class="legend-item"><span class="legend-dot dot-bueno"></span>Bueno</span>
@@ -413,149 +619,125 @@
               <span class="legend-item"><span class="legend-dot dot-revisar"></span>Revisar</span>
               <span class="legend-item"><span class="legend-dot dot-fav"></span>Favorita</span>
             </div>
-            <button id="map-fit-btn" type="button" class="btn btn-secondary btn-sm">🎯 Encuadrar resultados</button>
-          </div>
-        </div>
-
-        <div class="geo-layout map-explorer-layout">
-          <div class="geo-map-wrap">
-            <div id="geo-map" class="geo-map" style="height: 580px; min-height: 580px; width: 100%;"></div>
-            <p id="geo-map-hint" class="geo-hint">Pasá el cursor sobre un precio para ver el puntaje o hacé clic para abrir fotos y detalles.</p>
-          </div>
-
-          <div class="geo-sidebar map-sidebar">
-            <!-- Panel de detalle en modo Explorar -->
-            <div id="map-detail-panel" class="map-detail-panel"></div>
-
-            <!-- Panel de puntos de interés (Zonas que SÍ quiero cerca) -->
-            <div id="geo-poi-tools" class="geo-avoid-tools" hidden>
-              <form id="poi-form" class="geo-form">
-                <h3>⭐ Nuevo punto clave</h3>
-                <p class="panel-sub" style="margin:0">Hacé clic en el mapa para ubicar tu trabajo, facultad o referencia. Calculamos distancia y minutos a pie en cada aviso.</p>
-                <label class="field">
-                  <span>Nombre</span>
-                  <input id="poi-name" type="text" placeholder="ej. Trabajo / Facultad / Rambla" required />
-                </label>
-                <label class="field">
-                  <span>Categoría</span>
-                  <select id="poi-category">
-                    <option value="Trabajo">💼 Trabajo</option>
-                    <option value="Estudio">🎓 Estudio</option>
-                    <option value="Transporte">🚌 Transporte</option>
-                    <option value="Otro">⭐ Otro</option>
-                  </select>
-                </label>
-                <div class="geo-coords-row">
-                  <label class="field">
-                    <span>Latitud</span>
-                    <input id="poi-lat" type="number" step="0.000001" placeholder="-34.9060" />
-                  </label>
-                  <label class="field">
-                    <span>Longitud</span>
-                    <input id="poi-lon" type="number" step="0.000001" placeholder="-56.1860" />
-                  </label>
-                </div>
-                <label class="field">
-                  <span>Notas (opcional)</span>
-                  <input id="poi-notes" type="text" placeholder="ej. Oficina en Ciudad Vieja" />
-                </label>
-                <button id="poi-save-btn" type="submit" class="btn btn-primary">Guardar punto clave</button>
-                <p id="poi-status" class="status-line" aria-live="polite"></p>
-              </form>
-
-              <div class="geo-saved">
-                <h3>Puntos clave guardados (<span id="poi-saved-count">0</span>)</h3>
-                <ul id="poi-list" class="geo-zones-list">
-                  <li class="muted">Todavía no cargaste puntos clave.</li>
-                </ul>
-              </div>
-            </div>
-
-            <!-- Panel de edición en modo Zonas a evitar -->
-            <div id="geo-avoid-tools" class="geo-avoid-tools" hidden>
-              <div class="geo-mode-tabs" id="geo-mode-tabs">
-                <button type="button" class="tier-btn active" data-geo-mode="circle">📍 Punto + radio</button>
-                <button type="button" class="tier-btn" data-geo-mode="polygon">⬟ Dibujar polígono</button>
-              </div>
-
-              <form id="geo-form" class="geo-form">
-                <label class="field">
-                  <span>Nombre de la zona</span>
-                  <input id="geo-name" type="text" placeholder="ej. Esquina ruidosa / Zona a evitar" required />
-                </label>
-
-                <div id="geo-circle-fields" class="geo-subfields">
-                  <label class="field">
-                    <span>Radio: <strong id="geo-radius-label">400 m</strong></span>
-                    <input id="geo-radius" type="range" min="100" max="2000" step="50" value="400" />
-                  </label>
-                  <div class="geo-coords-row">
-                    <label class="field">
-                      <span>Latitud</span>
-                      <input id="geo-lat" type="number" step="0.000001" placeholder="-34.9011" />
-                    </label>
-                    <label class="field">
-                      <span>Longitud</span>
-                      <input id="geo-lon" type="number" step="0.000001" placeholder="-56.1645" />
-                    </label>
-                  </div>
-                </div>
-
-                <div id="geo-polygon-fields" class="geo-subfields" hidden>
-                  <p id="geo-poly-count" class="panel-sub">Puntos marcados: 0 (mínimo 3 clics en el mapa)</p>
-                  <div class="header-actions">
-                    <button id="geo-poly-undo" type="button" class="btn btn-secondary btn-sm">↩ Deshacer punto</button>
-                    <button id="geo-poly-clear" type="button" class="btn btn-secondary btn-sm">Limpiar trazo</button>
-                  </div>
-                </div>
-
-                <label class="field">
-                  <span>Motivo (opcional)</span>
-                  <input id="geo-reason" type="text" placeholder="ej. Mucho ruido / lejos del ómnibus" />
-                </label>
-
-                <button id="geo-save-btn" type="submit" class="btn btn-primary">Guardar zona a evitar</button>
-                <p id="geo-status" class="status-line" aria-live="polite"></p>
-              </form>
-
-              <div class="geo-saved">
-                <h3>Zonas guardadas (<span id="geo-saved-count">0</span>)</h3>
-                <ul id="geo-zones-list" class="geo-zones-list">
-                  <li class="muted">Todavía no cargaste zonas a evitar.</li>
-                </ul>
-              </div>
+            <div class="map-header-right">
+              <button type="button" class="btn btn-secondary btn-sm" data-goto-step="geo">✏️ Editar zonas / puntos (<span id="explore-geo-count">0</span>)</button>
+              <button id="map-fit-btn" type="button" class="btn btn-secondary btn-sm">🎯 Encuadrar resultados</button>
             </div>
           </div>
-        </div>
+
+          <div class="geo-layout map-explorer-layout">
+            <div class="geo-map-wrap">
+              <div id="geo-map" class="geo-map" style="height: 580px; min-height: 580px; width: 100%;"></div>
+              <p id="geo-map-hint" class="geo-hint">Pasá el cursor sobre un precio para ver el puntaje o hacé clic para abrir fotos y detalles.</p>
+            </div>
+
+            <div class="geo-sidebar map-sidebar">
+              <div id="map-detail-panel" class="map-detail-panel"></div>
+            </div>
+          </div>
+        </section>
+
+        <section id="listings-grid" class="cards-grid" aria-live="polite"></section>
+        <p id="empty-state" class="empty-state" hidden>
+          No hay avisos para mostrar con estos filtros. Probá limpiar filtros o traer avisos nuevos en el <strong>Paso 1</strong>.
+        </p>
       </section>
 
-      <section id="listings-grid" class="cards-grid" aria-live="polite"></section>
-      <p id="empty-state" class="empty-state" hidden>
-        No hay avisos para mostrar todavía. Elegí un perfil arriba y apretá "Ejecutar perfil".
-      </p>
+      <!-- ================================================================= -->
+      <!-- PASO 4: MIS FAVORITAS, COMPARADOR Y EVALUACIÓN VISUAL CON IA      -->
+      <!-- ================================================================= -->
+      <section class="step-view" id="step-favorites" hidden>
+        <section class="panel" aria-label="Comparador de favoritas">
+          <div class="panel-header">
+            <div>
+              <h2 id="compare-title">❤️ Paso 4 · Mis favoritas y listas</h2>
+              <p class="panel-sub">Organizá tus favoritas en listas (ej. Para visitar, Finalistas), comparalas lado a lado y exportá la lista que quieras para evaluar con IA.</p>
+            </div>
+            <div class="header-actions">
+              <button id="toggle-new-fav-list-btn" type="button" class="btn btn-primary btn-sm">+ Nueva lista</button>
+              <button type="button" class="btn btn-secondary btn-sm" data-goto-step="explore">← Volver a Explorar</button>
+            </div>
+          </div>
 
-      <section class="panel runs-history" aria-label="Últimas corridas">
-        <h2>Últimas corridas</h2>
-        <div class="table-wrap">
-          <table>
-            <thead>
-              <tr>
-                <th>#</th>
-                <th>Perfil</th>
-                <th>Portal</th>
-                <th>Estado</th>
-                <th>Encontrados</th>
-                <th>Filtrados</th>
-                <th>Nuevos</th>
-                <th>Errores</th>
-                <th>Fecha</th>
-              </tr>
-            </thead>
-            <tbody id="runs-tbody">
-              <tr><td colspan="9" class="muted">Sin corridas registradas.</td></tr>
-            </tbody>
-          </table>
-        </div>
+          <form id="new-fav-list-form" class="save-preset-box" hidden>
+            <input id="new-fav-list-input" type="text" placeholder="Nombre de la lista (ej. Cerca de Facu, Visitar sábado, Plan B...)" required />
+            <button type="submit" class="btn btn-primary btn-sm">Crear lista</button>
+            <button id="cancel-new-fav-list-btn" type="button" class="btn btn-secondary btn-sm">Cancelar</button>
+          </form>
+
+          <div id="fav-lists-tabs" class="fav-lists-tabs" role="tablist"></div>
+          <div id="compare-body" class="compare-body-inline"></div>
+        </section>
+
+        <section class="panel" id="export-ai-panel" aria-label="Exportar shortlist y evaluación IA">
+          <div class="panel-header">
+            <div>
+              <h2>📦 Exportar paquete & 🤖 Evaluación Visual con IA</h2>
+              <p class="panel-sub">Descargá las fotos y datos de tus favoritas (o de tus resultados filtrados) para evaluarlas con Gemini / ChatGPT / Claude y reimportar el puntaje visual acá.</p>
+            </div>
+            <div class="map-mode-tabs" id="export-tabs">
+              <button type="button" class="tier-btn active" data-export-tab="export">📦 Exportar paquete & HTML</button>
+              <button type="button" class="tier-btn" data-export-tab="import">🤖 Importar resultado IA <span class="tier-count" id="ai-reviews-count">0</span></button>
+            </div>
+          </div>
+
+          <div id="export-tab-export" class="export-body-inline">
+            <div class="export-scope-grid" id="export-scope-options">
+              <label class="export-scope-card">
+                <input type="radio" name="export-scope" value="fav_list" checked />
+                <div>
+                  <strong id="exp-label-fav-list">📁 Lista actual (<span id="exp-count-fav-list">0</span>)</strong>
+                  <div class="geo-zone-meta">Exporta solo las propiedades de la lista de favoritas seleccionada arriba.</div>
+                </div>
+              </label>
+              <label class="export-scope-card">
+                <input type="radio" name="export-scope" value="favs" />
+                <div>
+                  <strong>❤️ Todas mis Favoritas (<span id="exp-count-favs">0</span>)</strong>
+                  <div class="geo-zone-meta">Incluye todas tus listas de favoritas juntas.</div>
+                </div>
+              </label>
+              <label class="export-scope-card">
+                <input type="radio" name="export-scope" value="filtered" />
+                <div>
+                  <strong>🎯 Resultados filtrados actuales (<span id="exp-count-filtered">0</span>)</strong>
+                  <div class="geo-zone-meta">Ideal para que la IA haga un pre-filtro visual sobre tu vista actual (máx. 45).</div>
+                </div>
+              </label>
+            </div>
+
+            <div class="export-opts-row">
+              <label class="dedupe-toggle">
+                <input id="exp-download-photos" type="checkbox" checked />
+                <span>Descargar fotos localmente (carpeta <code>fotos/</code>)</span>
+              </label>
+              <label class="field" style="flex-direction:row;align-items:center;gap:8px">
+                <span>Fotos por aviso:</span>
+                <select id="exp-max-photos" style="height:32px;width:72px">
+                  <option value="4">4</option>
+                  <option value="5" selected>5</option>
+                  <option value="6">6</option>
+                </select>
+              </label>
+              <button id="run-export-btn" type="button" class="btn btn-primary">📦 Generar paquete (.zip + HTML)</button>
+            </div>
+
+            <p id="export-status" class="status-line" aria-live="polite"></p>
+            <div id="export-result-box" class="export-result-box" hidden></div>
+          </div>
+
+          <div id="export-tab-import" class="export-body-inline" hidden>
+            <p class="panel-sub" style="margin:0">
+              Pegá acá la respuesta completa de tu IA (o solo el bloque <code>```json ... ```</code> generado con <code>prompt_evaluacion.md</code>). El puntaje visual IA aparecerá directo en cada tarjeta, en el mapa y en el comparador.
+            </p>
+            <textarea id="ai-import-textarea" class="ai-textarea" rows="8" placeholder='Pegá la respuesta de Gemini / ChatGPT / Claude acá (con el bloque JSON [{ "key": "infocasas:...", "visual_score": 8.5, "verdict": "..." }])'></textarea>
+            <div class="header-actions" style="justify-content:space-between;flex-wrap:wrap">
+              <button id="import-ai-btn" type="button" class="btn btn-primary">💾 Importar evaluación IA</button>
+              <button id="clear-ai-btn" type="button" class="btn btn-danger-ghost btn-sm">🗑️ Borrar evaluaciones IA</button>
+            </div>
+            <p id="ai-import-status" class="status-line" aria-live="polite"></p>
+          </div>
+        </section>
       </section>
     </main>
 
@@ -587,94 +769,7 @@
       </div>
     </div>
 
-    <!-- Modal de comparador lado a lado de Favoritas -->
-    <div id="compare-modal" class="compare-modal" role="dialog" aria-modal="true" aria-label="Comparador de favoritas">
-      <div class="compare-card">
-        <div class="triage-topbar">
-          <div>
-            <strong id="compare-title" class="triage-progress">📊 Comparador de favoritas</strong>
-            <span class="triage-hints" style="margin-left:10px">Compará precio total, garantías, distancias y tus notas lado a lado.</span>
-          </div>
-          <div class="header-actions">
-            <button id="compare-export-btn" type="button" class="btn btn-primary btn-sm">📦 Exportar favoritas / IA</button>
-            <button id="compare-close" type="button" class="btn btn-secondary btn-sm">Cerrar ✕</button>
-          </div>
-        </div>
-        <div id="compare-body" class="compare-body"></div>
-      </div>
-    </div>
-
-    <!-- Modal de Exportar Shortlist & Evaluación Visual IA -->
-    <div id="export-modal" class="compare-modal" role="dialog" aria-modal="true" aria-label="Exportar shortlist y evaluación IA">
-      <div class="export-card">
-        <div class="triage-topbar">
-          <div class="map-mode-tabs" id="export-tabs">
-            <button type="button" class="tier-btn active" data-export-tab="export">📦 Exportar paquete & HTML</button>
-            <button type="button" class="tier-btn" data-export-tab="import">🤖 Importar resultado IA <span class="tier-count" id="ai-reviews-count">0</span></button>
-          </div>
-          <button id="export-close" type="button" class="btn btn-secondary btn-sm">Cerrar ✕</button>
-        </div>
-
-        <div id="export-tab-export" class="export-body">
-          <p class="panel-sub" style="margin:0">
-            Genera una carpeta en <code>data/exports/</code> y un <strong>.zip descargable</strong> con:
-            <strong>fotos descargadas</strong>, <code>datos.json</code>, <code>prompt_evaluacion.md</code> (listo para pasarle a tu IA) y un <strong><code>comparativo.html</code></strong> para el celular.
-          </p>
-
-          <div class="export-scope-grid" id="export-scope-options">
-            <label class="export-scope-card">
-              <input type="radio" name="export-scope" value="favs" checked />
-              <div>
-                <strong>❤️ Solo mis Favoritas (<span id="exp-count-favs">0</span>)</strong>
-                <div class="geo-zone-meta">Ideal para desempatar finalistas y llevar el HTML a visitas.</div>
-              </div>
-            </label>
-            <label class="export-scope-card">
-              <input type="radio" name="export-scope" value="filtered" />
-              <div>
-                <strong>🎯 Resultados filtrados actuales (<span id="exp-count-filtered">0</span>)</strong>
-                <div class="geo-zone-meta">Ideal para pre-filtro visual con IA (máx. 45 avisos).</div>
-              </div>
-            </label>
-          </div>
-
-          <div class="export-opts-row">
-            <label class="dedupe-toggle">
-              <input id="exp-download-photos" type="checkbox" checked />
-              <span>Descargar fotos localmente (carpeta <code>fotos/</code>)</span>
-            </label>
-            <label class="field" style="flex-direction:row;align-items:center;gap:8px">
-              <span>Fotos por aviso:</span>
-              <select id="exp-max-photos" style="height:32px;width:72px">
-                <option value="4">4</option>
-                <option value="5" selected>5</option>
-                <option value="6">6</option>
-              </select>
-            </label>
-          </div>
-
-          <div class="header-actions">
-            <button id="run-export-btn" type="button" class="btn btn-primary">📦 Generar paquete (.zip + HTML)</button>
-          </div>
-          <p id="export-status" class="status-line" aria-live="polite"></p>
-          <div id="export-result-box" class="export-result-box" hidden></div>
-        </div>
-
-        <div id="export-tab-import" class="export-body" hidden>
-          <p class="panel-sub" style="margin:0">
-            Pegá acá la respuesta completa de tu IA (o solo el bloque <code>```json ... ```</code> generado con <code>prompt_evaluacion.md</code>). El puntaje visual IA aparecerá directo en cada tarjeta, en el mapa y en el comparador.
-          </p>
-          <textarea id="ai-import-textarea" class="ai-textarea" rows="10" placeholder='Pegá la respuesta de Gemini / ChatGPT / Claude acá (con el bloque JSON [{ "key": "infocasas:...", "visual_score": 8.5, "verdict": "..." }])'></textarea>
-          <div class="header-actions" style="justify-content:space-between;flex-wrap:wrap">
-            <button id="import-ai-btn" type="button" class="btn btn-primary">💾 Importar evaluación IA</button>
-            <button id="clear-ai-btn" type="button" class="btn btn-danger-ghost btn-sm">🗑️ Borrar evaluaciones IA</button>
-          </div>
-          <p id="ai-import-status" class="status-line" aria-live="polite"></p>
-        </div>
-      </div>
-    </div>
-
     <script src="/vendor/leaflet.js" defer></script>
-    <script src="/app.js?v=10" defer></script>
+    <script src="/app.js?v=13" defer></script>
   </body>
 </html>

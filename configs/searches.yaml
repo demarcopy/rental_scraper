@@ -11,7 +11,7 @@ incremental:
 searches:
 - name: montevideo_1dorm_aptos
   source: infocasas
-  enabled: true
+  enabled: false
   params:
     city: montevideo
     property_type: apartamentos

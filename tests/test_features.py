@@ -183,6 +183,16 @@ searches:
             thread.start()
             try:
                 with httpx.Client(base_url=f"http://127.0.0.1:{port}", trust_env=False) as client:
+                    # Pausar y reactivar un perfil de búsqueda
+                    r_tog = client.post("/api/profiles/toggle", json={"name": "p_galli", "enabled": False})
+                    self.assertEqual(r_tog.status_code, 200)
+                    self.assertFalse(r_tog.json()["enabled"])
+                    r_cfg = client.get("/api/config")
+                    p_galli = next(s for s in r_cfg.json()["searches"] if s["name"] == "p_galli")
+                    self.assertFalse(p_galli["enabled"])
+                    r_tog2 = client.post("/api/profiles/toggle", json={"name": "p_galli", "enabled": True})
+                    self.assertEqual(r_tog2.status_code, 200)
+
                     # Ejecutar todos los perfiles
                     r_all = client.post("/api/runs/all", json={"max_pages": 1})
                     self.assertEqual(r_all.status_code, 200)

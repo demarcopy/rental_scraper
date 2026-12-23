@@ -2,6 +2,8 @@ const PAGE_SIZE = 24;
 const VOTES_STORAGE_KEY = "montevideo_rentals_votes_v2";
 const NOTES_STORAGE_KEY = "montevideo_rentals_notes_v1";
 const PRESETS_STORAGE_KEY = "montevideo_rentals_filter_presets_v1";
+const FAV_LISTS_STORAGE_KEY = "montevideo_rentals_fav_lists_v1";
+const DEFAULT_FAV_LISTS = ["Favoritas", "Para visitar", "Finalistas"];
 
 const DEFAULT_SEED_PRESET = {
   name: "Mi búsqueda base (GC ≤4k · AA + Terraza)",
@@ -54,6 +56,8 @@ const CONTACT_STATUSES = [
 ];
 
 const state = {
+  activeStep: "explore", // "sources" | "geo" | "explore" | "favorites"
+  setupMode: "avoid", // "avoid" | "poi" (Step 2)
   tier: "",
   source: "",
   neighborhood: "",
@@ -66,10 +70,10 @@ const state = {
   dedupe: true,
   hideAvoid: true,
   viewMode: "both", // "cards" | "map" | "both"
-  mapMode: "explore", // "explore" | "poi" | "avoid"
   selectedMapKey: null,
   lastFilteredItems: [],
   hasAutoFittedMap: false,
+  hasInitializedStep: false,
   dedupStats: null,
   avoidZones: { circles: [], polygons: [], total: 0 },
   pois: [],
@@ -83,7 +87,10 @@ const state = {
   sources: [],
   activePrefs: new Set(["good_condition", "bright", "best_price", "low_expenses"]),
   votes: loadVotes(), // { "source:external_id": "fav" | "disc" }
-  notes: loadNotes(), // { "source:external_id": { status, note } }
+  notes: loadNotes(), // { "source:external_id": { status, note, list } }
+  favLists: loadFavLists(),
+  activeFavList: "", // "" = todas (Paso 4)
+  exploreFavList: "", // "" = todas (Paso 3 cuando tier === "favs")
   filterPresets: [],
   activePresetName: null,
   extraFilters: createEmptyExtraFilters(),
@@ -123,30 +130,47 @@ let triageQueue = [];
 let triagePos = 0;
 let triagePhotoIdx = 0;
 
+// Explore map (Paso 3)
 let leafletMap = null;
 let listingsLayer = null;
 let zonesLayer = null;
 let poisLayer = null;
-let draftLayer = null;
 let mapMarkersByKey = new Map();
+
+// Setup map (Paso 2: zonas a evitar + puntos clave)
+let setupMap = null;
+let setupBgListingsLayer = null;
+let setupZonesLayer = null;
+let setupPoisLayer = null;
+let setupDraftLayer = null;
 
 const els = {
   statTotal: document.querySelector("#stat-total"),
   statNeighborhoods: document.querySelector("#stat-neighborhoods"),
   statSnapshots: document.querySelector("#stat-snapshots"),
   favCounter: document.querySelector("#fav-counter"),
-  runForm: document.querySelector("#run-form"),
-  runSearch: document.querySelector("#run-search"),
+  heroStatListings: document.querySelector("#hero-stat-listings"),
+  heroFavBtn: document.querySelector("#hero-fav-btn"),
+  heroGeoBtn: document.querySelector("#hero-geo-btn"),
+  heroGeoCount: document.querySelector("#hero-geo-count"),
+  stepperTabs: document.querySelector("#stepper-tabs"),
+  stepSources: document.querySelector("#step-sources"),
+  stepGeo: document.querySelector("#step-geo"),
+  stepExplore: document.querySelector("#step-explore"),
+  stepFavorites: document.querySelector("#step-favorites"),
+  stepGeoMeta: document.querySelector("#step-geo-meta"),
+  stepExploreMeta: document.querySelector("#step-explore-meta"),
+  stepFavBadge: document.querySelector("#step-fav-badge"),
+  exploreGeoCount: document.querySelector("#explore-geo-count"),
   runMaxPages: document.querySelector("#run-max-pages"),
-  runSubmit: document.querySelector("#run-submit"),
   runAllBtn: document.querySelector("#run-all-btn"),
   runStatus: document.querySelector("#run-status"),
-  profileSummary: document.querySelector("#profile-summary"),
+  searchesCards: document.querySelector("#searches-cards"),
   toggleNewProfileBtn: document.querySelector("#toggle-new-profile-btn"),
   cancelNewProfileBtn: document.querySelector("#cancel-new-profile-btn"),
   newProfileForm: document.querySelector("#new-profile-form"),
   npName: document.querySelector("#np-name"),
-  npSource: document.querySelector("#np-source"),
+  npSourcesChecks: document.querySelector("#np-sources-checks"),
   npType: document.querySelector("#np-type"),
   npBedrooms: document.querySelector("#np-bedrooms"),
   npNeighborhood: document.querySelector("#np-neighborhood"),
@@ -154,6 +178,10 @@ const els = {
   npExcludeNeigh: document.querySelector("#np-exclude-neigh"),
   npMaxPages: document.querySelector("#np-max-pages"),
   clearDbBtn: document.querySelector("#clear-db-btn"),
+  togglePrefsBtn: document.querySelector("#toggle-prefs-btn"),
+  prefsActiveCount: document.querySelector("#prefs-active-count"),
+  prefsArrow: document.querySelector("#prefs-arrow"),
+  prefsDrawer: document.querySelector("#prefs-drawer"),
   prefChips: document.querySelector("#pref-chips"),
   resetPrefsBtn: document.querySelector("#reset-prefs-btn"),
   filterPresetsList: document.querySelector("#filter-presets-list"),
@@ -163,6 +191,7 @@ const els = {
   presetDefaultCheck: document.querySelector("#preset-default-check"),
   cancelSavePresetBtn: document.querySelector("#cancel-save-preset-btn"),
   tierTabs: document.querySelector("#tier-tabs"),
+  exploreFavListsBar: document.querySelector("#explore-fav-lists-bar"),
   tcOptimo: document.querySelector("#tc-optimo"),
   tcBueno: document.querySelector("#tc-bueno"),
   tcAceptable: document.querySelector("#tc-aceptable"),
@@ -209,12 +238,11 @@ const els = {
   pager: document.querySelector("#pager"),
   toggleDedupe: document.querySelector("#toggle-dedupe"),
   toggleHideAvoid: document.querySelector("#toggle-hide-avoid"),
-  heroGeoBtn: document.querySelector("#hero-geo-btn"),
-  heroGeoCount: document.querySelector("#hero-geo-count"),
-  toggleGeoBtn: document.querySelector("#toggle-geo-btn"),
-  geoBtnCount: document.querySelector("#geo-btn-count"),
   geoPanel: document.querySelector("#geo-panel"),
-  mapModeTabs: document.querySelector("#map-mode-tabs"),
+  setupModeTabs: document.querySelector("#setup-mode-tabs"),
+  setupFitBtn: document.querySelector("#setup-fit-btn"),
+  setupMapEl: document.querySelector("#setup-map"),
+  setupMapHint: document.querySelector("#setup-map-hint"),
   mapPoiCount: document.querySelector("#map-poi-count"),
   mapAvoidCount: document.querySelector("#map-avoid-count"),
   mapFitBtn: document.querySelector("#map-fit-btn"),
@@ -249,8 +277,7 @@ const els = {
   geoStatus: document.querySelector("#geo-status"),
   geoSavedCount: document.querySelector("#geo-saved-count"),
   geoZonesList: document.querySelector("#geo-zones-list"),
-  openCompareBtn: document.querySelector("#open-compare-btn"),
-  openExportBtn: document.querySelector("#open-export-btn"),
+  openExportFilteredBtn: document.querySelector("#open-export-filtered-btn"),
   openTriageBtn: document.querySelector("#open-triage-btn"),
   prevPage: document.querySelector("#prev-page"),
   nextPage: document.querySelector("#next-page"),
@@ -271,17 +298,20 @@ const els = {
   triageDiscard: document.querySelector("#triage-discard"),
   triageSkip: document.querySelector("#triage-skip"),
   triageFav: document.querySelector("#triage-fav"),
-  compareModal: document.querySelector("#compare-modal"),
   compareTitle: document.querySelector("#compare-title"),
   compareBody: document.querySelector("#compare-body"),
-  compareClose: document.querySelector("#compare-close"),
-  compareExportBtn: document.querySelector("#compare-export-btn"),
-  exportModal: document.querySelector("#export-modal"),
+  toggleNewFavListBtn: document.querySelector("#toggle-new-fav-list-btn"),
+  newFavListForm: document.querySelector("#new-fav-list-form"),
+  newFavListInput: document.querySelector("#new-fav-list-input"),
+  cancelNewFavListBtn: document.querySelector("#cancel-new-fav-list-btn"),
+  favListsTabs: document.querySelector("#fav-lists-tabs"),
+  exportAiPanel: document.querySelector("#export-ai-panel"),
   exportTabs: document.querySelector("#export-tabs"),
   aiReviewsCount: document.querySelector("#ai-reviews-count"),
-  exportClose: document.querySelector("#export-close"),
   exportTabExport: document.querySelector("#export-tab-export"),
   exportTabImport: document.querySelector("#export-tab-import"),
+  expLabelFavList: document.querySelector("#exp-label-fav-list"),
+  expCountFavList: document.querySelector("#exp-count-fav-list"),
   expCountFavs: document.querySelector("#exp-count-favs"),
   expCountFiltered: document.querySelector("#exp-count-filtered"),
   expDownloadPhotos: document.querySelector("#exp-download-photos"),
@@ -303,8 +333,9 @@ init();
 async function init() {
   bindEvents();
   updateVoteCounters();
+  updatePrefsCount();
   setViewMode(state.viewMode, { initOnly: true });
-  setMapMode(state.mapMode);
+  setSetupMode(state.setupMode);
   await loadConfig();
   await Promise.all([loadAvoidZones(), loadPois(), loadFilterPresets()]);
   const defaultPreset = state.filterPresets.find((p) => p.is_default);
@@ -312,13 +343,97 @@ async function init() {
     applyFilterPreset(defaultPreset, { reload: false });
   }
   await refreshAll();
+  const initialStep = state.allItems.length > 0 ? "explore" : "sources";
+  state.hasInitializedStep = true;
+  setActiveStep(initialStep, { scroll: false });
+}
+
+function setActiveStep(step, { scroll = true } = {}) {
+  state.activeStep = step;
+  for (const btn of els.stepperTabs.querySelectorAll("button[data-step]")) {
+    btn.classList.toggle("active", btn.dataset.step === step);
+  }
+  els.stepSources.hidden = step !== "sources";
+  els.stepGeo.hidden = step !== "geo";
+  els.stepExplore.hidden = step !== "explore";
+  els.stepFavorites.hidden = step !== "favorites";
+
+  if (step === "geo") {
+    requestAnimationFrame(() => {
+      ensureSetupMapInitialized();
+      if (setupMap) {
+        setupMap.invalidateSize(true);
+        renderSetupMapLayers();
+      }
+      setTimeout(() => {
+        if (setupMap) {
+          setupMap.invalidateSize(true);
+          renderSetupMapLayers();
+        }
+      }, 200);
+    });
+  } else if (step === "explore" && state.viewMode !== "cards") {
+    requestAnimationFrame(() => {
+      ensureMapInitialized();
+      if (leafletMap) {
+        leafletMap.invalidateSize(true);
+        renderMapLayers();
+        renderMapDetailPanel();
+      }
+      setTimeout(() => {
+        if (leafletMap) {
+          leafletMap.invalidateSize(true);
+          renderMapLayers();
+        }
+      }, 200);
+    });
+  } else if (step === "favorites") {
+    renderFavoritesStep();
+  }
+
+  if (scroll) {
+    window.scrollTo({ top: 0, behavior: "smooth" });
+  }
+}
+
+function updatePrefsCount() {
+  if (els.prefsActiveCount) {
+    els.prefsActiveCount.textContent = String(state.activePrefs.size);
+  }
+}
+
+function updateGeoBadges() {
+  const totalGeo = state.avoidZones.total + state.pois.length;
+  if (els.exploreGeoCount) els.exploreGeoCount.textContent = formatInt(totalGeo);
+  if (els.stepGeoMeta) {
+    els.stepGeoMeta.textContent = `${state.avoidZones.total} evitar · ${state.pois.length} clave`;
+  }
 }
 
 function bindEvents() {
-  els.runForm.addEventListener("submit", handleRunSubmit);
+  els.stepperTabs.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-step]");
+    if (!btn) return;
+    setActiveStep(btn.dataset.step);
+  });
+
+  document.body.addEventListener("click", (event) => {
+    const gotoBtn = event.target.closest("[data-goto-step]");
+    if (!gotoBtn) return;
+    setActiveStep(gotoBtn.dataset.gotoStep);
+  });
+
+  els.heroStatListings?.addEventListener("click", () => setActiveStep("explore"));
+  els.heroFavBtn?.addEventListener("click", () => setActiveStep("favorites"));
+  els.heroGeoBtn?.addEventListener("click", () => {
+    setActiveStep("explore", { scroll: false });
+    if (state.viewMode === "cards") setViewMode("map");
+    els.geoPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+  });
+
   els.runAllBtn.addEventListener("click", handleRunAll);
-  els.runSearch.addEventListener("change", renderSelectedProfileSummary);
   els.clearDbBtn.addEventListener("click", handleClearDb);
+  els.searchesCards.addEventListener("click", handleSearchCardClick);
 
   els.toggleNewProfileBtn.addEventListener("click", () => {
     els.newProfileForm.hidden = !els.newProfileForm.hidden;
@@ -328,6 +443,13 @@ function bindEvents() {
     els.newProfileForm.hidden = true;
   });
   els.newProfileForm.addEventListener("submit", handleSaveProfile);
+
+  els.togglePrefsBtn.addEventListener("click", () => {
+    const willOpen = els.prefsDrawer.hidden;
+    els.prefsDrawer.hidden = !willOpen;
+    els.togglePrefsBtn.setAttribute("aria-expanded", String(willOpen));
+    els.prefsArrow.textContent = willOpen ? "▴" : "▾";
+  });
 
   els.prefChips.addEventListener("click", (event) => {
     const btn = event.target.closest("button[data-pref]");
@@ -340,6 +462,7 @@ function bindEvents() {
       state.activePrefs.add(key);
       btn.classList.add("active");
     }
+    updatePrefsCount();
     state.page = 1;
     renderCurrentListings();
   });
@@ -349,6 +472,7 @@ function bindEvents() {
     for (const btn of els.prefChips.querySelectorAll(".pref-chip")) {
       btn.classList.remove("active");
     }
+    updatePrefsCount();
     state.page = 1;
     renderCurrentListings();
   });
@@ -357,10 +481,19 @@ function bindEvents() {
     const btn = event.target.closest("button[data-tier]");
     if (!btn) return;
     state.tier = btn.dataset.tier;
+    if (state.tier !== "favs") state.exploreFavList = "";
     state.page = 1;
     for (const tab of els.tierTabs.querySelectorAll(".tier-btn")) {
       tab.classList.toggle("active", tab === btn);
     }
+    renderCurrentListings();
+  });
+
+  els.exploreFavListsBar.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-explore-fav-list]");
+    if (!btn) return;
+    state.exploreFavList = btn.dataset.exploreFavList;
+    state.page = 1;
     renderCurrentListings();
   });
 
@@ -417,24 +550,24 @@ function bindEvents() {
     setViewMode(btn.dataset.view);
   });
 
-  els.mapModeTabs.addEventListener("click", (event) => {
-    const btn = event.target.closest("button[data-map-mode]");
+  els.setupModeTabs.addEventListener("click", (event) => {
+    const btn = event.target.closest("button[data-setup-mode]");
     if (!btn) return;
-    setMapMode(btn.dataset.mapMode);
+    setSetupMode(btn.dataset.setupMode);
+  });
+
+  els.setupFitBtn.addEventListener("click", () => {
+    ensureSetupMapInitialized();
+    if (setupMap) setupMap.setView([-34.9011, -56.1645], 12, { animate: true });
   });
 
   els.mapFitBtn.addEventListener("click", fitMapToResults);
 
-  els.toggleGeoBtn.addEventListener("click", () => {
-    if (state.viewMode === "cards") setViewMode("both");
-    setMapMode("avoid");
-    els.geoPanel.scrollIntoView({ behavior: "smooth", block: "start" });
-  });
-
-  els.heroGeoBtn?.addEventListener("click", () => {
-    if (state.viewMode === "cards") setViewMode("map");
-    setMapMode("explore");
-    els.geoPanel.scrollIntoView({ behavior: "smooth", block: "start" });
+  els.openExportFilteredBtn.addEventListener("click", () => {
+    setActiveStep("favorites", { scroll: false });
+    const radio = els.exportAiPanel.querySelector('input[name="export-scope"][value="filtered"]');
+    if (radio) radio.checked = true;
+    els.exportAiPanel.scrollIntoView({ behavior: "smooth", block: "start" });
   });
 
   els.mapDetailPanel.addEventListener("click", handleCardClick);
@@ -448,13 +581,13 @@ function bindEvents() {
     }
     els.geoCircleFields.hidden = state.geoMode !== "circle";
     els.geoPolygonFields.hidden = state.geoMode !== "polygon";
-    updateMapHint();
-    renderDraftOnMap();
+    updateSetupMapHint();
+    renderSetupDraftOnMap();
   });
 
   els.geoRadius.addEventListener("input", () => {
     els.geoRadiusLabel.textContent = `${els.geoRadius.value} m`;
-    renderDraftOnMap();
+    renderSetupDraftOnMap();
   });
 
   for (const coordInput of [els.geoLat, els.geoLon]) {
@@ -463,7 +596,7 @@ function bindEvents() {
       const lon = Number(els.geoLon.value);
       if (!Number.isNaN(lat) && !Number.isNaN(lon) && els.geoLat.value && els.geoLon.value) {
         state.draftCircle = { lat, lon };
-        renderDraftOnMap();
+        renderSetupDraftOnMap();
       }
     });
   }
@@ -471,13 +604,13 @@ function bindEvents() {
   els.geoPolyUndo.addEventListener("click", () => {
     state.draftPolygonPts.pop();
     updatePolyCount();
-    renderDraftOnMap();
+    renderSetupDraftOnMap();
   });
 
   els.geoPolyClear.addEventListener("click", () => {
     state.draftPolygonPts = [];
     updatePolyCount();
-    renderDraftOnMap();
+    renderSetupDraftOnMap();
   });
 
   els.geoForm.addEventListener("submit", handleSaveAvoidZone);
@@ -491,7 +624,7 @@ function bindEvents() {
       const lon = Number(els.poiLon.value);
       if (!Number.isNaN(lat) && !Number.isNaN(lon) && els.poiLat.value && els.poiLon.value) {
         state.draftPoi = { lat, lon };
-        renderDraftOnMap();
+        renderSetupDraftOnMap();
       }
     });
   }
@@ -657,23 +790,40 @@ function bindEvents() {
   els.mapDetailPanel.addEventListener("change", handleNoteChange);
   els.mapDetailPanel.addEventListener("input", handleNoteInput);
 
-  // Compare favorites modal
-  els.openCompareBtn.addEventListener("click", openCompareModal);
-  els.compareClose.addEventListener("click", closeCompareModal);
-  els.compareExportBtn.addEventListener("click", () => {
-    closeCompareModal();
-    openExportModal("favs");
+  // Paso 4: Listas de favoritas + Export & AI visual review inline panel + inline Favorites comparator
+  els.toggleNewFavListBtn.addEventListener("click", () => {
+    els.newFavListForm.hidden = !els.newFavListForm.hidden;
+    if (!els.newFavListForm.hidden) els.newFavListInput.focus();
   });
-  els.compareModal.addEventListener("click", (e) => {
-    if (e.target === els.compareModal) closeCompareModal();
+  els.cancelNewFavListBtn.addEventListener("click", () => {
+    els.newFavListForm.hidden = true;
+  });
+  els.newFavListForm.addEventListener("submit", (event) => {
+    event.preventDefault();
+    const name = els.newFavListInput.value.trim();
+    if (!name) return;
+    addFavList(name);
+    state.activeFavList = name;
+    els.newFavListInput.value = "";
+    els.newFavListForm.hidden = true;
+    renderFavoritesStep();
+    renderCurrentListings();
+  });
+  els.favListsTabs.addEventListener("click", (event) => {
+    const delBtn = event.target.closest("button[data-fav-list-del]");
+    if (delBtn) {
+      deleteFavList(delBtn.dataset.favListDel);
+      renderFavoritesStep();
+      renderCurrentListings();
+      return;
+    }
+    const selBtn = event.target.closest("button[data-fav-list-select]");
+    if (selBtn) {
+      state.activeFavList = selBtn.dataset.favListSelect;
+      renderFavoritesStep();
+    }
   });
 
-  // Export & AI visual review modal
-  els.openExportBtn.addEventListener("click", () => openExportModal());
-  els.exportClose.addEventListener("click", closeExportModal);
-  els.exportModal.addEventListener("click", (e) => {
-    if (e.target === els.exportModal) closeExportModal();
-  });
   els.exportTabs.addEventListener("click", (e) => {
     const btn = e.target.closest("button[data-export-tab]");
     if (!btn) return;
@@ -690,10 +840,25 @@ function bindEvents() {
   els.compareBody.addEventListener("change", handleNoteChange);
   els.compareBody.addEventListener("input", handleNoteInput);
   els.compareBody.addEventListener("click", (e) => {
-    const btn = e.target.closest("[data-compare-focus]");
-    if (!btn) return;
-    closeCompareModal();
-    focusListingOnMap(btn.dataset.compareFocus, { scroll: true });
+    const focusBtn = e.target.closest("[data-compare-focus]");
+    if (focusBtn) {
+      setActiveStep("explore", { scroll: false });
+      focusListingOnMap(focusBtn.dataset.compareFocus, { scroll: true });
+      return;
+    }
+    const unfavBtn = e.target.closest("[data-compare-unfav]");
+    if (unfavBtn) {
+      const key = unfavBtn.dataset.compareUnfav;
+      const item = state.allItems.find((i) => itemKey(i) === key);
+      if (item) {
+        applyClusterVote(item, null);
+        saveVotes(state.votes);
+        renderCurrentListings();
+        renderFavoritesStep();
+      }
+      return;
+    }
+    handleCardClick(e);
   });
 
   // Lightbox
@@ -728,14 +893,6 @@ function bindEvents() {
   });
 
   document.addEventListener("keydown", (e) => {
-    if (els.exportModal.classList.contains("open")) {
-      if (e.key === "Escape") closeExportModal();
-      return;
-    }
-    if (els.compareModal.classList.contains("open")) {
-      if (e.key === "Escape") closeCompareModal();
-      return;
-    }
     if (els.lightbox.classList.contains("open")) {
       if (e.key === "Escape") closeLightbox();
       if (e.key === "ArrowLeft") stepLightbox(-1);
@@ -766,56 +923,130 @@ function bindEvents() {
   });
 }
 
-async function loadConfig(selectProfileName = null) {
+async function loadConfig() {
   const res = await fetch("/api/config");
   const data = await res.json();
   state.searches = data.searches || [];
   state.sources = data.sources || [];
 
-  els.npSource.innerHTML = state.sources
-    .map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)}</option>`)
+  els.npSourcesChecks.innerHTML = state.sources
+    .map(
+      (s) => `
+      <label class="dedupe-toggle">
+        <input type="checkbox" name="np-source-check" value="${escapeHtml(s.name)}" checked />
+        <span>${escapeHtml(s.name)}</span>
+      </label>
+    `,
+    )
     .join("");
 
-  const available = state.searches.filter((s) => s.available);
-  els.runSearch.innerHTML = available.length
-    ? available
-        .map((s) => `<option value="${escapeHtml(s.name)}">${escapeHtml(s.name)} (${escapeHtml(s.source)})</option>`)
-        .join("")
-    : `<option value="">Sin perfiles con conector activo</option>`;
-
-  if (selectProfileName && available.some((s) => s.name === selectProfileName)) {
-    els.runSearch.value = selectProfileName;
-  }
-
-  els.runSubmit.disabled = available.length === 0;
-  els.runAllBtn.disabled = available.length === 0;
-  renderSelectedProfileSummary();
+  const enabledAvailable = state.searches.filter((s) => s.available && s.enabled);
+  els.runAllBtn.disabled = enabledAvailable.length === 0;
+  els.runAllBtn.textContent = `🔄 Actualizar activas (${enabledAvailable.length})`;
+  renderSearchesCards();
 }
 
-function renderSelectedProfileSummary() {
-  const profile = state.searches.find((s) => s.name === els.runSearch.value);
-  if (!profile) {
-    els.profileSummary.innerHTML = "";
+function renderSearchesCards() {
+  if (!els.searchesCards) return;
+  if (!state.searches.length) {
+    els.searchesCards.innerHTML = `<p class="muted">No hay búsquedas configuradas todavía. Hacé clic en "+ Nueva búsqueda".</p>`;
     return;
   }
-  if (profile.params?.max_pages) {
-    els.runMaxPages.value = profile.params.max_pages;
-  }
-  const chips = [];
-  const f = profile.filters || {};
-  const p = profile.params || {};
-  if (f.cities?.length) chips.push(`Ciudad: ${f.cities.join(", ")}`);
-  if (f.neighborhoods?.length) chips.push(`Barrios: ${f.neighborhoods.join(", ")}`);
-  else if (p.neighborhood) chips.push(`Barrio búsqueda: ${p.neighborhood}`);
-  if (f.property_types?.length) chips.push(`Tipo: ${f.property_types.join(", ")}`);
-  if (f.bedrooms_min != null || f.bedrooms_max != null) {
-    const label = f.bedrooms_min === f.bedrooms_max ? `${f.bedrooms_min} dorm.` : `${f.bedrooms_min ?? 0}–${f.bedrooms_max ?? "+"} dorm.`;
-    chips.push(label);
-  }
-  if (f.max_price_uyu != null) chips.push(`Hasta $ ${formatInt(f.max_price_uyu)}`);
-  if (f.exclude_neighborhoods?.length) chips.push(`Excluye: ${f.exclude_neighborhoods.join(", ")}`);
 
-  els.profileSummary.innerHTML = chips.map((c) => `<span class="chip chip-accent">${escapeHtml(c)}</span>`).join("");
+  els.searchesCards.innerHTML = state.searches
+    .map((profile) => {
+      const chips = [];
+      const f = profile.filters || {};
+      const p = profile.params || {};
+      if (f.property_types?.length) chips.push(f.property_types.join(", "));
+      if (f.bedrooms_min != null || f.bedrooms_max != null) {
+        const lbl =
+          f.bedrooms_min === f.bedrooms_max
+            ? Number(f.bedrooms_min) === 0
+              ? "Monoambiente"
+              : `${f.bedrooms_min} dorm.`
+            : `${f.bedrooms_min ?? 0}–${f.bedrooms_max ?? "+"} dorm.`;
+        chips.push(lbl);
+      }
+      if (f.max_price_uyu != null) chips.push(`Hasta $ ${formatInt(f.max_price_uyu)}`);
+      if (f.neighborhoods?.length) {
+        chips.push(f.neighborhoods.length > 3 ? `${f.neighborhoods.length} barrios` : f.neighborhoods.join(", "));
+      } else if (p.neighborhood) {
+        chips.push(p.neighborhood);
+      }
+      if (p.max_pages) chips.push(`máx. ${p.max_pages} págs.`);
+
+      return `
+        <article class="search-card ${profile.enabled ? "is-enabled" : ""}">
+          <div class="search-card-head">
+            <div>
+              <strong>${escapeHtml(profile.name)}</strong>
+              <div class="geo-zone-meta">Portal: <strong>${escapeHtml(profile.source)}</strong></div>
+            </div>
+            <button type="button"
+                    class="search-status-pill ${profile.enabled ? "on" : "off"}"
+                    data-toggle-search="${escapeHtml(profile.name)}"
+                    data-next-enabled="${profile.enabled ? "0" : "1"}"
+                    title="${profile.enabled ? "Clic para pausar (no correrá con Actualizar activas)" : "Clic para activar (correrá con Actualizar activas)"}">
+              ${profile.enabled ? "✓ Activa" : "⏸ Pausada"}
+            </button>
+          </div>
+          <div class="chips">${chips.map((c) => `<span class="chip chip-accent">${escapeHtml(c)}</span>`).join("")}</div>
+          <div class="search-card-actions">
+            <button type="button" class="btn btn-secondary btn-sm" data-run-search="${escapeHtml(profile.name)}" ${profile.available ? "" : "disabled"}>
+              ▶ Correr solo esta
+            </button>
+            <button type="button" class="btn btn-danger-ghost btn-sm" data-del-search="${escapeHtml(profile.name)}" title="Eliminar búsqueda">🗑️</button>
+          </div>
+        </article>
+      `;
+    })
+    .join("");
+}
+
+async function handleSearchCardClick(event) {
+  const toggleBtn = event.target.closest("button[data-toggle-search]");
+  if (toggleBtn) {
+    const name = toggleBtn.dataset.toggleSearch;
+    const enabled = toggleBtn.dataset.nextEnabled === "1";
+    try {
+      const res = await fetch("/api/profiles/toggle", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name, enabled }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudo actualizar el estado.");
+      await loadConfig();
+      setStatus(`Búsqueda "${name}" ${enabled ? "activada" : "pausada"}.`, "ok");
+    } catch (err) {
+      setStatus(err.message, "error");
+    }
+    return;
+  }
+  const runBtn = event.target.closest("button[data-run-search]");
+  if (runBtn) {
+    await runSingleSearch(runBtn.dataset.runSearch);
+    return;
+  }
+  const delBtn = event.target.closest("button[data-del-search]");
+  if (delBtn) {
+    const name = delBtn.dataset.delSearch;
+    if (!confirm(`¿Eliminar la búsqueda "${name}" de configs/searches.yaml?`)) return;
+    try {
+      const res = await fetch("/api/profiles/delete", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ name }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || "No se pudo eliminar.");
+      await loadConfig();
+      setStatus(`Búsqueda "${name}" eliminada.`, "ok");
+    } catch (err) {
+      setStatus(err.message, "error");
+    }
+  }
 }
 
 async function refreshAll() {
@@ -1159,7 +1390,11 @@ function getFilteredListingsState() {
   if (state.tier === "disc") {
     items = allPrepared.filter((item) => state.votes[item._key] === "disc");
   } else if (state.tier === "favs") {
-    items = allPrepared.filter((item) => state.votes[item._key] === "fav");
+    items = allPrepared.filter(
+      (item) =>
+        state.votes[item._key] === "fav"
+        && (!state.exploreFavList || getItemFavList(item._key) === state.exploreFavList),
+    );
   } else if (state.tier) {
     items = allPrepared.filter(
       (item) =>
@@ -1189,6 +1424,7 @@ function renderCurrentListings() {
 
   const withCoordsCount = items.filter((i) => i.latitude != null && i.longitude != null).length;
   if (els.heroGeoCount) els.heroGeoCount.textContent = formatInt(withCoordsCount);
+  if (els.stepExploreMeta) els.stepExploreMeta.textContent = `${formatInt(items.length)} activos`;
 
   if (state.selectedMapKey && !items.some((i) => i._key === state.selectedMapKey)) {
     state.selectedMapKey = null;
@@ -1225,9 +1461,10 @@ function renderCurrentListings() {
 
   els.emptyState.hidden = pageItems.length > 0;
   els.listingsGrid.innerHTML = pageItems.map(renderCard).join("");
+  renderExploreFavListsBar(allPrepared);
   updateVoteCounters();
 
-  if (state.viewMode !== "cards") {
+  if (state.activeStep === "explore" && state.viewMode !== "cards") {
     ensureMapInitialized();
     renderMapLayers();
     renderMapDetailPanel();
@@ -1236,6 +1473,12 @@ function renderCurrentListings() {
       state.hasAutoFittedMap = true;
       fitMapToResults();
     }
+  }
+  if (state.activeStep === "geo" && setupMap) {
+    renderSetupMapLayers();
+  }
+  if (state.activeStep === "favorites") {
+    renderFavoritesStep();
   }
 }
 
@@ -1416,8 +1659,87 @@ function renderPoiStripHtml(ev) {
   `;
 }
 
+function loadFavLists() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FAV_LISTS_STORAGE_KEY) || "null");
+    if (Array.isArray(raw) && raw.length) {
+      const cleaned = raw.map((x) => String(x || "").trim()).filter(Boolean);
+      if (!cleaned.includes("Favoritas")) cleaned.unshift("Favoritas");
+      return Array.from(new Set(cleaned));
+    }
+  } catch {
+    // fallback
+  }
+  return [...DEFAULT_FAV_LISTS];
+}
+
+function saveFavLists() {
+  localStorage.setItem(FAV_LISTS_STORAGE_KEY, JSON.stringify(state.favLists));
+}
+
+function addFavList(rawName) {
+  const name = String(rawName || "").trim();
+  if (!name) return null;
+  const existing = state.favLists.find((l) => l.toLowerCase() === name.toLowerCase());
+  if (existing) return existing;
+  state.favLists.push(name);
+  saveFavLists();
+  return name;
+}
+
+function deleteFavList(name) {
+  if (!name || name === "Favoritas") return;
+  state.favLists = state.favLists.filter((l) => l !== name);
+  for (const [k, entry] of Object.entries(state.notes)) {
+    if (entry && entry.list === name) {
+      state.notes[k] = { ...entry, list: "Favoritas" };
+    }
+  }
+  if (state.activeFavList === name) state.activeFavList = "";
+  if (state.exploreFavList === name) state.exploreFavList = "";
+  saveFavLists();
+  saveNotes(state.notes);
+}
+
+function getItemFavList(key) {
+  const assigned = state.notes[key]?.list;
+  if (assigned && state.favLists.includes(assigned)) return assigned;
+  return "Favoritas";
+}
+
+function renderExploreFavListsBar(allPrepared) {
+  if (!els.exploreFavListsBar) return;
+  if (state.tier !== "favs") {
+    els.exploreFavListsBar.hidden = true;
+    return;
+  }
+  const favItems = allPrepared.filter((i) => state.votes[i._key] === "fav");
+  const counts = {};
+  for (const name of state.favLists) counts[name] = 0;
+  for (const i of favItems) {
+    const l = getItemFavList(i._key);
+    counts[l] = (counts[l] || 0) + 1;
+  }
+  els.exploreFavListsBar.hidden = false;
+  els.exploreFavListsBar.innerHTML = `
+    <span class="presets-label">📁 Lista en mapa y tarjetas:</span>
+    <span class="fav-list-pill ${state.exploreFavList === "" ? "active" : ""}">
+      <button type="button" class="fav-list-pill-btn" data-explore-fav-list="">Todas <span class="tier-count">${favItems.length}</span></button>
+    </span>
+    ${state.favLists
+      .map(
+        (name) => `
+      <span class="fav-list-pill ${state.exploreFavList === name ? "active" : ""}">
+        <button type="button" class="fav-list-pill-btn" data-explore-fav-list="${escapeHtml(name)}">📁 ${escapeHtml(name)} <span class="tier-count">${counts[name] || 0}</span></button>
+      </span>
+    `,
+      )
+      .join("")}
+  `;
+}
+
 function getItemNote(key) {
-  return state.notes[key] || { status: "por_contactar", note: "" };
+  return state.notes[key] || { status: "por_contactar", note: "", list: "Favoritas" };
 }
 
 function renderAiReviewHtml(item) {
@@ -1451,9 +1773,16 @@ function buildWhatsappInquiry(item) {
 
 function renderFavTrackerHtml(item) {
   const entry = getItemNote(item._key);
+  const currentList = getItemFavList(item._key);
   return `
     <div class="fav-tracker">
       <div class="fav-tracker-row">
+        <select data-note-list="1" data-key="${escapeHtml(item._key)}" aria-label="Lista de favoritas">
+          ${state.favLists
+            .map((name) => `<option value="${escapeHtml(name)}" ${currentList === name ? "selected" : ""}>📁 ${escapeHtml(name)}</option>`)
+            .join("")}
+          <option value="__new__">+ Nueva lista...</option>
+        </select>
         <select data-note-status="1" data-key="${escapeHtml(item._key)}" aria-label="Estado del contacto">
           ${CONTACT_STATUSES.map(
             ([val, label]) => `<option value="${val}" ${entry.status === val ? "selected" : ""}>${label}</option>`,
@@ -1469,6 +1798,27 @@ function renderFavTrackerHtml(item) {
 }
 
 function handleNoteChange(event) {
+  const listSel = event.target.closest("select[data-note-list]");
+  if (listSel) {
+    const key = listSel.dataset.key;
+    const item = state.allItems.find((i) => itemKey(i) === key);
+    if (!item) return;
+    let chosen = listSel.value;
+    if (chosen === "__new__") {
+      const created = prompt("Nombre de la nueva lista de favoritas (ej. Cerca de Facu, Visitar sábado):");
+      if (!created || !created.trim()) {
+        listSel.value = getItemFavList(key);
+        return;
+      }
+      chosen = addFavList(created.trim());
+    }
+    applyClusterNote(item, { list: chosen });
+    saveNotes(state.notes);
+    renderCurrentListings();
+    if (state.activeStep === "favorites") renderFavoritesStep();
+    return;
+  }
+
   const sel = event.target.closest("select[data-note-status]");
   if (!sel) return;
   const key = sel.dataset.key;
@@ -1698,6 +2048,11 @@ function handleCardClick(event) {
     const voteType = target.dataset.vote;
     const currentlySame = state.votes[key] === voteType;
     applyClusterVote(item, currentlySame ? null : voteType);
+    if (!currentlySame && voteType === "fav" && !state.notes[key]?.list) {
+      const targetList = state.exploreFavList || state.activeFavList || "Favoritas";
+      applyClusterNote(item, { list: targetList });
+      saveNotes(state.notes);
+    }
     saveVotes(state.votes);
     renderCurrentListings();
   }
@@ -1742,44 +2097,55 @@ function closeLightbox() {
 
 async function handleSaveProfile(event) {
   event.preventDefault();
-  const payload = {
-    name: els.npName.value.trim(),
-    source: els.npSource.value || "infocasas",
-    property_type: els.npType.value,
-    bedrooms: els.npBedrooms.value === "" ? null : Number(els.npBedrooms.value),
-    neighborhood: els.npNeighborhood.value.trim(),
-    max_price_uyu: els.npMaxPrice.value === "" ? null : Number(els.npMaxPrice.value),
-    exclude_neighborhoods: els.npExcludeNeigh.value,
-    max_pages: Number(els.npMaxPages.value || 5),
-    enabled: true,
-  };
+  const baseName = els.npName.value.trim();
+  const checkedSources = Array.from(
+    els.npSourcesChecks.querySelectorAll('input[name="np-source-check"]:checked'),
+  ).map((el) => el.value);
+
+  if (!baseName) return;
+  if (!checkedSources.length) {
+    setStatus("Elegí al menos un portal (InfoCasas, Gallito o CasasWeb).", "error");
+    return;
+  }
 
   try {
-    const res = await fetch("/api/profiles", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(payload),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "No se pudo guardar el perfil.");
+    const created = [];
+    for (const source of checkedSources) {
+      const profileName = checkedSources.length === 1 ? baseName : `${baseName}_${source}`;
+      const payload = {
+        name: profileName,
+        source,
+        property_type: els.npType.value,
+        bedrooms: els.npBedrooms.value === "" ? null : Number(els.npBedrooms.value),
+        neighborhood: els.npNeighborhood.value.trim(),
+        max_price_uyu: els.npMaxPrice.value === "" ? null : Number(els.npMaxPrice.value),
+        exclude_neighborhoods: els.npExcludeNeigh.value,
+        max_pages: Number(els.npMaxPages.value || 5),
+        enabled: true,
+      };
+      const res = await fetch("/api/profiles", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || `No se pudo guardar ${profileName}.`);
+      created.push(profileName);
+    }
 
     els.newProfileForm.reset();
     els.newProfileForm.hidden = true;
-    await loadConfig(payload.name);
-    setStatus(`Perfil "${payload.name}" guardado en configs/searches.yaml.`, "ok");
+    await loadConfig();
+    setStatus(`Guardada${created.length > 1 ? "s" : ""}: ${created.join(", ")}.`, "ok");
   } catch (err) {
     setStatus(err.message, "error");
   }
 }
 
-async function handleRunSubmit(event) {
-  event.preventDefault();
-  const search = els.runSearch.value;
+async function runSingleSearch(search) {
   if (!search) return;
-
-  const maxPages = Number(els.runMaxPages.value || 3);
-  setStatus(`Ejecutando perfil "${search}" (hasta ${maxPages} páginas)...`, "");
-  els.runSubmit.disabled = true;
+  const maxPages = Number(els.runMaxPages.value || 5);
+  setStatus(`Actualizando "${search}" (hasta ${maxPages} páginas)...`, "");
   els.runAllBtn.disabled = true;
   els.clearDbBtn.disabled = true;
 
@@ -1793,7 +2159,7 @@ async function handleRunSubmit(event) {
     if (!res.ok) throw new Error(data.error || "Falló la corrida.");
 
     setStatus(
-      `OK run #${data.run_id}: ${data.summaries_found} encontrados, ${data.filtered_out} filtrados, ${data.listings_inserted} nuevos, ${data.listings_updated} actualizados, ${data.errors_count} errores.`,
+      `OK run #${data.run_id} (${search}): ${data.summaries_found} encontrados, ${data.filtered_out} filtrados, ${data.listings_inserted} nuevos, ${data.listings_updated} actualizados, ${data.errors_count} errores.`,
       "ok",
     );
     state.page = 1;
@@ -1801,16 +2167,14 @@ async function handleRunSubmit(event) {
   } catch (err) {
     setStatus(err.message, "error");
   } finally {
-    els.runSubmit.disabled = false;
     els.runAllBtn.disabled = false;
     els.clearDbBtn.disabled = false;
   }
 }
 
 async function handleRunAll() {
-  const maxPages = Number(els.runMaxPages.value || 3);
-  setStatus(`Ejecutando TODOS los perfiles habilitados (hasta ${maxPages} págs. c/u)...`, "");
-  els.runSubmit.disabled = true;
+  const maxPages = Number(els.runMaxPages.value || 5);
+  setStatus(`Actualizando TODOS los portales activos (hasta ${maxPages} págs. c/u)...`, "");
   els.runAllBtn.disabled = true;
   els.clearDbBtn.disabled = true;
 
@@ -1824,7 +2188,7 @@ async function handleRunAll() {
     if (!res.ok) throw new Error(data.error || "Falló la corrida masiva.");
 
     setStatus(
-      `OK (${data.profiles_run} perfiles): ${data.summaries_found} encontrados, ${data.filtered_out} filtrados, ${data.listings_inserted} nuevos, ${data.listings_updated} actualizados, ${data.errors_count} errores.`,
+      `OK (${data.profiles_run} búsquedas): ${data.summaries_found} encontrados, ${data.filtered_out} filtrados, ${data.listings_inserted} nuevos, ${data.listings_updated} actualizados, ${data.errors_count} errores.`,
       "ok",
     );
     state.page = 1;
@@ -1832,7 +2196,6 @@ async function handleRunAll() {
   } catch (err) {
     setStatus(err.message, "error");
   } finally {
-    els.runSubmit.disabled = false;
     els.runAllBtn.disabled = false;
     els.clearDbBtn.disabled = false;
   }
@@ -1860,12 +2223,11 @@ function getPhotos(item) {
 
 function updateVoteCounters() {
   const activeFavItems = state.allItems.filter((i) => state.votes[itemKey(i)] === "fav");
-  const favCount = activeFavItems.length || Object.values(state.votes).filter((v) => v === "fav").length;
+  const favCount = activeFavItems.length;
   els.favCounter.textContent = `❤️ ${favCount}`;
-  if (els.openCompareBtn) {
-    els.openCompareBtn.disabled = activeFavItems.length === 0;
-    els.openCompareBtn.textContent = `📊 Comparar favoritas (${activeFavItems.length})`;
-  }
+  if (els.stepFavBadge) els.stepFavBadge.textContent = String(favCount);
+  if (els.expCountFavs) els.expCountFavs.textContent = formatInt(favCount);
+  if (els.expCountFiltered) els.expCountFiltered.textContent = formatInt(Math.min((state.lastFilteredItems || []).length, 45));
   if (els.aiReviewsCount) {
     const aiCnt = state.allItems.filter((i) => i.ai_review && i.ai_review.visual_score != null).length;
     els.aiReviewsCount.textContent = formatInt(aiCnt);
@@ -1884,10 +2246,65 @@ function saveNotes(notes) {
   localStorage.setItem(NOTES_STORAGE_KEY, JSON.stringify(notes));
 }
 
-function openCompareModal() {
-  const favs = getSortedPreparedItems().filter((i) => state.votes[i._key] === "fav");
-  if (!favs.length) return;
-  els.compareTitle.textContent = `📊 Comparador de favoritas (${favs.length})`;
+function renderFavoritesStep() {
+  const allFavs = getSortedPreparedItems().filter((i) => state.votes[i._key] === "fav");
+  const listCounts = {};
+  for (const name of state.favLists) listCounts[name] = 0;
+  for (const item of allFavs) {
+    const l = getItemFavList(item._key);
+    listCounts[l] = (listCounts[l] || 0) + 1;
+  }
+
+  if (els.favListsTabs) {
+    els.favListsTabs.innerHTML = `
+      <span class="fav-list-pill ${state.activeFavList === "" ? "active" : ""}">
+        <button type="button" class="fav-list-pill-btn" data-fav-list-select="">
+          ❤️ Todas <span class="tier-count">${allFavs.length}</span>
+        </button>
+      </span>
+      ${state.favLists
+        .map(
+          (name) => `
+        <span class="fav-list-pill ${state.activeFavList === name ? "active" : ""}">
+          <button type="button" class="fav-list-pill-btn" data-fav-list-select="${escapeHtml(name)}">
+            📁 ${escapeHtml(name)} <span class="tier-count">${listCounts[name] || 0}</span>
+          </button>
+          ${name !== "Favoritas" ? `<button type="button" class="fav-list-del-btn" data-fav-list-del="${escapeHtml(name)}" title="Eliminar lista (los avisos vuelven a Favoritas)">✕</button>` : ""}
+        </span>
+      `,
+        )
+        .join("")}
+    `;
+  }
+
+  const favs = state.activeFavList
+    ? allFavs.filter((i) => getItemFavList(i._key) === state.activeFavList)
+    : allFavs;
+
+  const listLabel = state.activeFavList ? `Lista "${state.activeFavList}"` : "Todas las favoritas";
+  els.compareTitle.textContent = `❤️ Paso 4 · ${listLabel} (${favs.length})`;
+  if (els.expLabelFavList) {
+    els.expLabelFavList.innerHTML = `📁 ${escapeHtml(listLabel)} (<span id="exp-count-fav-list">${formatInt(favs.length)}</span>)`;
+  }
+  updateVoteCounters();
+
+  if (!favs.length) {
+    const emptyMsg = allFavs.length
+      ? `No hay propiedades en la lista <strong>"${escapeHtml(state.activeFavList)}"</strong> todavía. Podés mover cualquier favorita acá usando el selector <strong>📁 Lista</strong>.`
+      : `Todavía no marcaste ninguna propiedad como <strong>❤️ Favorita</strong>.`;
+    els.compareBody.innerHTML = `
+      <div class="empty-state" style="padding:28px 18px">
+        <p style="margin:0 0 12px">${emptyMsg}</p>
+        <div class="header-actions" style="justify-content:center;flex-wrap:wrap">
+          <button type="button" class="btn btn-primary btn-sm" data-goto-step="explore">🔍 Ir a Explorar avisos</button>
+        </div>
+        <p class="panel-sub" style="margin:12px 0 0">Tip: igual podés usar el bloque de abajo para exportar <strong>Resultados filtrados actuales</strong> y que la IA te ayude a elegir.</p>
+      </div>
+    `;
+    const filtRadio = els.exportAiPanel?.querySelector('input[name="export-scope"][value="filtered"]');
+    if (filtRadio && !allFavs.length) filtRadio.checked = true;
+    return;
+  }
 
   const totals = favs.map((i) => i.evaluation?.total_monthly_uyu).filter((v) => v != null);
   const minTotal = totals.length ? Math.min(...totals) : null;
@@ -1960,19 +2377,13 @@ function openCompareModal() {
             <div style="display:flex;gap:6px;flex-wrap:wrap">
               ${i.latitude != null ? `<button type="button" class="btn btn-secondary btn-sm" data-compare-focus="${escapeHtml(i._key)}">🗺️ Ver en mapa</button>` : ""}
               <a class="btn-link primary" href="${escapeHtml(i.url)}" target="_blank" rel="noreferrer">Abrir aviso ↗</a>
+              <button type="button" class="btn btn-danger-ghost btn-sm" data-compare-unfav="${escapeHtml(i._key)}" title="Quitar de favoritas">✕ Quitar</button>
             </div>
           </td>
         `)}
       </tbody>
     </table>
   `;
-
-  els.compareModal.classList.add("open");
-}
-
-function closeCompareModal() {
-  els.compareModal.classList.remove("open");
-  renderCurrentListings();
 }
 
 function itemKey(item) {
@@ -2031,7 +2442,7 @@ function escapeHtml(value) {
   return String(value ?? "").replace(/[&<>"]/g, (ch) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" })[ch]);
 }
 
-/* INTERACTIVE MAP EXPLORER & GEO AVOID ZONES */
+/* INTERACTIVE MAP EXPLORER (PASO 3) & SETUP MAP (PASO 2) */
 async function loadAvoidZones() {
   try {
     const res = await fetch("/api/geo/avoid");
@@ -2042,11 +2453,12 @@ async function loadAvoidZones() {
       polygons: data.polygons || [],
       total: Number(data.total || 0),
     };
-    els.geoBtnCount.textContent = formatInt(state.avoidZones.total);
     if (els.mapAvoidCount) els.mapAvoidCount.textContent = formatInt(state.avoidZones.total);
-    els.geoSavedCount.textContent = formatInt(state.avoidZones.total);
+    if (els.geoSavedCount) els.geoSavedCount.textContent = formatInt(state.avoidZones.total);
+    updateGeoBadges();
     renderAvoidZonesList();
     renderMapLayers();
+    renderSetupMapLayers();
   } catch {
     // Mantiene la app funcionando incluso si el servidor no fue reiniciado aún.
   }
@@ -2064,16 +2476,14 @@ function setViewMode(mode, { initOnly = false } = {}) {
   els.listingsGrid.hidden = !showCards;
   if (els.pager) els.pager.hidden = !showCards;
 
-  if (showMap) {
+  if (showMap && !initOnly && state.activeStep === "explore") {
     requestAnimationFrame(() => {
       ensureMapInitialized();
       if (leafletMap) {
         leafletMap.invalidateSize(true);
-        if (!initOnly) {
-          renderMapLayers();
-          renderMapDetailPanel();
-          updateMapHint();
-        }
+        renderMapLayers();
+        renderMapDetailPanel();
+        updateMapHint();
       }
       setTimeout(() => {
         if (leafletMap) {
@@ -2085,34 +2495,31 @@ function setViewMode(mode, { initOnly = false } = {}) {
   }
 }
 
-function setMapMode(mode) {
-  state.mapMode = mode;
-  for (const btn of els.mapModeTabs.querySelectorAll("button[data-map-mode]")) {
-    btn.classList.toggle("active", btn.dataset.mapMode === mode);
+function setSetupMode(mode) {
+  state.setupMode = mode;
+  for (const btn of els.setupModeTabs.querySelectorAll("button[data-setup-mode]")) {
+    btn.classList.toggle("active", btn.dataset.setupMode === mode);
   }
-  els.mapDetailPanel.hidden = mode !== "explore";
-  els.geoPoiTools.hidden = mode !== "poi";
   els.geoAvoidTools.hidden = mode !== "avoid";
-  els.geoMapEl.classList.toggle("drawing-mode", mode === "avoid" || mode === "poi");
-  updateMapHint();
-  renderDraftOnMap();
-  if (mode === "explore") {
-    renderMapDetailPanel();
+  els.geoPoiTools.hidden = mode !== "poi";
+  updateSetupMapHint();
+  renderSetupDraftOnMap();
+}
+
+function updateSetupMapHint() {
+  if (!els.setupMapHint) return;
+  if (state.setupMode === "poi") {
+    els.setupMapHint.textContent = "Hacé clic en el mapa para ubicar tu trabajo, facultad, rambla o referencia clave.";
+    return;
   }
+  els.setupMapHint.textContent =
+    state.geoMode === "circle"
+      ? "Hacé clic en el mapa para ubicar el centro de la zona a evitar."
+      : "Hacé clic en 3 o más puntos del mapa para trazar el polígono a evitar.";
 }
 
 function updateMapHint() {
-  if (state.mapMode === "poi") {
-    els.geoMapHint.textContent = "Modo puntos clave: hacé clic en el mapa para ubicar tu trabajo, facultad o referencia deseada.";
-    return;
-  }
-  if (state.mapMode === "avoid") {
-    els.geoMapHint.textContent =
-      state.geoMode === "circle"
-        ? "Modo edición: hacé clic en el mapa para ubicar el centro de la zona a evitar."
-        : "Modo edición: hacé clic en 3 o más puntos del mapa para trazar el polígono a evitar.";
-    return;
-  }
+  if (!els.geoMapHint) return;
   const totalFiltered = state.lastFilteredItems.length;
   const onMap = state.lastFilteredItems.filter((i) => i.latitude != null && i.longitude != null).length;
   const missing = totalFiltered - onMap;
@@ -2121,23 +2528,23 @@ function updateMapHint() {
 }
 
 function focusListingOnMap(key, { scroll = true } = {}) {
+  if (state.activeStep !== "explore") {
+    setActiveStep("explore", { scroll: false });
+  }
   if (state.viewMode === "cards") {
     setViewMode("both");
   }
-  setMapMode("explore");
   state.selectedMapKey = key;
+  ensureMapInitialized();
   renderMapLayers();
   renderMapDetailPanel();
 
   const item = state.lastFilteredItems.find((i) => i._key === key);
-  if (item && item.latitude != null && item.longitude != null) {
-    ensureMapInitialized();
-    if (leafletMap) {
-      setTimeout(() => {
-        leafletMap.invalidateSize(true);
-        leafletMap.setView([item.latitude, item.longitude], Math.max(leafletMap.getZoom(), 15), { animate: true });
-      }, 120);
-    }
+  if (item && item.latitude != null && item.longitude != null && leafletMap) {
+    setTimeout(() => {
+      leafletMap.invalidateSize(true);
+      leafletMap.setView([item.latitude, item.longitude], Math.max(leafletMap.getZoom(), 15), { animate: true });
+    }, 120);
   }
   if (scroll) {
     els.geoPanel.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -2161,15 +2568,8 @@ function fitMapToResults() {
   leafletMap.fitBounds(window.L.latLngBounds(pts), { padding: [42, 42], maxZoom: 16 });
 }
 
-function ensureMapInitialized() {
-  if (leafletMap) return;
-  if (typeof window.L === "undefined") {
-    els.geoMapHint.textContent = "No se pudo cargar Leaflet (/vendor/leaflet.js). Reiniciá el servidor local y recargá con Ctrl+F5.";
-    return;
-  }
-
-  leafletMap = window.L.map(els.geoMapEl, { zoomControl: true }).setView([-34.9011, -56.1645], 13);
-
+function _createBaseLeafletMap(containerEl) {
+  const map = window.L.map(containerEl, { zoomControl: true }).setView([-34.9011, -56.1645], 13);
   const osmStreets = window.L.tileLayer("https://tile.openstreetmap.org/{z}/{x}/{y}.png", {
     maxZoom: 19,
     attribution: "&copy; OpenStreetMap contributors",
@@ -2181,21 +2581,41 @@ function ensureMapInitialized() {
       attribution: "&copy; Esri World Imagery",
     },
   );
-  osmStreets.addTo(leafletMap);
-  window.L.control.layers({ "Calles (OSM)": osmStreets, "Satélite": esriSatellite }, null, { position: "topright" }).addTo(leafletMap);
+  osmStreets.addTo(map);
+  window.L.control.layers({ "Calles (OSM)": osmStreets, "Satélite": esriSatellite }, null, { position: "topright" }).addTo(map);
+  return map;
+}
 
+function ensureMapInitialized() {
+  if (leafletMap) return;
+  if (typeof window.L === "undefined") {
+    els.geoMapHint.textContent = "No se pudo cargar Leaflet (/vendor/leaflet.js). Reiniciá el servidor local y recargá con Ctrl+F5.";
+    return;
+  }
+  leafletMap = _createBaseLeafletMap(els.geoMapEl);
   zonesLayer = window.L.layerGroup().addTo(leafletMap);
   poisLayer = window.L.layerGroup().addTo(leafletMap);
-  draftLayer = window.L.layerGroup().addTo(leafletMap);
   listingsLayer = window.L.layerGroup().addTo(leafletMap);
+}
 
-  leafletMap.on("click", (e) => {
-    if (state.mapMode === "poi") {
+function ensureSetupMapInitialized() {
+  if (setupMap) return;
+  if (typeof window.L === "undefined") {
+    els.setupMapHint.textContent = "No se pudo cargar Leaflet (/vendor/leaflet.js). Reiniciá el servidor local y recargá con Ctrl+F5.";
+    return;
+  }
+  setupMap = _createBaseLeafletMap(els.setupMapEl);
+  setupBgListingsLayer = window.L.layerGroup().addTo(setupMap);
+  setupZonesLayer = window.L.layerGroup().addTo(setupMap);
+  setupPoisLayer = window.L.layerGroup().addTo(setupMap);
+  setupDraftLayer = window.L.layerGroup().addTo(setupMap);
+
+  setupMap.on("click", (e) => {
+    if (state.setupMode === "poi") {
       placeDraftPoi(e.latlng.lat, e.latlng.lng);
-      return;
+    } else {
+      placeDraftPoint(e.latlng.lat, e.latlng.lng);
     }
-    if (state.mapMode !== "avoid") return;
-    placeDraftPoint(e.latlng.lat, e.latlng.lng);
   });
 }
 
@@ -2205,7 +2625,7 @@ function placeDraftPoi(rawLat, rawLon) {
   state.draftPoi = { lat, lon };
   els.poiLat.value = String(lat);
   els.poiLon.value = String(lon);
-  renderDraftOnMap();
+  renderSetupDraftOnMap();
 }
 
 function placeDraftPoint(rawLat, rawLon) {
@@ -2219,7 +2639,126 @@ function placeDraftPoint(rawLat, rawLon) {
     state.draftPolygonPts.push([lat, lon]);
     updatePolyCount();
   }
-  renderDraftOnMap();
+  renderSetupDraftOnMap();
+}
+
+function drawAvoidAndPoiLayers(targetZonesLayer, targetPoisLayer) {
+  targetZonesLayer.clearLayers();
+  targetPoisLayer.clearLayers();
+
+  for (const c of state.avoidZones.circles) {
+    window.L.circle([c.latitud, c.longitud], {
+      radius: c.radio_m,
+      color: "#be2e3e",
+      weight: 2,
+      fillColor: "#be2e3e",
+      fillOpacity: 0.2,
+    })
+      .bindTooltip(`🚫 ${c.nombre} (${Math.round(c.radio_m)} m)${c.motivo ? ` — ${c.motivo}` : ""}`)
+      .addTo(targetZonesLayer);
+  }
+
+  for (const p of state.avoidZones.polygons) {
+    if (!p.coordinates_latlon?.length) continue;
+    window.L.polygon(p.coordinates_latlon, {
+      color: "#be2e3e",
+      weight: 2,
+      fillColor: "#be2e3e",
+      fillOpacity: 0.22,
+    })
+      .bindTooltip(`🚫 ${p.nombre}${p.motivo ? ` — ${p.motivo}` : ""}`)
+      .addTo(targetZonesLayer);
+  }
+
+  for (const poi of state.pois) {
+    window.L.circle([poi.latitud, poi.longitud], {
+      radius: 1000,
+      color: "#c98a12",
+      weight: 1.5,
+      dashArray: "5 5",
+      fillColor: "#e5ad31",
+      fillOpacity: 0.06,
+      interactive: false,
+    }).addTo(targetPoisLayer);
+
+    const poiIcon = window.L.divIcon({
+      className: "price-pin-icon",
+      html: `<div class="poi-pin">⭐ ${escapeHtml(poi.nombre)}</div>`,
+      iconSize: null,
+    });
+    window.L.marker([poi.latitud, poi.longitud], { icon: poiIcon, zIndexOffset: 900 })
+      .bindTooltip(`⭐ ${poi.nombre} (${poi.categoria})${poi.notas ? ` — ${poi.notas}` : ""}`)
+      .addTo(targetPoisLayer);
+  }
+}
+
+function renderSetupMapLayers() {
+  if (!setupMap || typeof window.L === "undefined") return;
+  setupBgListingsLayer.clearLayers();
+  for (const item of state.allItems) {
+    if (item.latitude == null || item.longitude == null) continue;
+    const inAvoid = Boolean(item.evaluation?.in_avoid_zone);
+    window.L.circleMarker([item.latitude, item.longitude], {
+      radius: 4,
+      color: "#fff",
+      weight: 1,
+      fillColor: inAvoid ? "#be2e3e" : "#0c7b93",
+      fillOpacity: 0.55,
+      interactive: false,
+    }).addTo(setupBgListingsLayer);
+  }
+  drawAvoidAndPoiLayers(setupZonesLayer, setupPoisLayer);
+  renderSetupDraftOnMap();
+}
+
+function renderSetupDraftOnMap() {
+  if (!setupDraftLayer || typeof window.L === "undefined") return;
+  setupDraftLayer.clearLayers();
+
+  if (state.setupMode === "poi" && state.draftPoi) {
+    const { lat, lon } = state.draftPoi;
+    const label = els.poiName.value.trim() || "Nuevo punto";
+    const draftIcon = window.L.divIcon({
+      className: "price-pin-icon",
+      html: `<div class="poi-pin is-draft">⭐ ${escapeHtml(label)}</div>`,
+      iconSize: null,
+    });
+    window.L.marker([lat, lon], { icon: draftIcon, zIndexOffset: 950 }).addTo(setupDraftLayer);
+    return;
+  }
+
+  if (state.setupMode !== "avoid") return;
+
+  if (state.geoMode === "circle" && state.draftCircle) {
+    const { lat, lon } = state.draftCircle;
+    const radius = Number(els.geoRadius.value || 400);
+    window.L.circle([lat, lon], {
+      radius,
+      color: "#d96b43",
+      weight: 2,
+      dashArray: "6 4",
+      fillColor: "#d96b43",
+      fillOpacity: 0.22,
+    }).addTo(setupDraftLayer);
+    window.L.circleMarker([lat, lon], { radius: 5, color: "#d96b43", fillColor: "#fff", fillOpacity: 1 }).addTo(setupDraftLayer);
+  }
+
+  if (state.geoMode === "polygon" && state.draftPolygonPts.length > 0) {
+    for (const pt of state.draftPolygonPts) {
+      window.L.circleMarker(pt, { radius: 4, color: "#d96b43", fillColor: "#fff", fillOpacity: 1 }).addTo(setupDraftLayer);
+    }
+    if (state.draftPolygonPts.length >= 3) {
+      window.L.polygon(state.draftPolygonPts, {
+        color: "#d96b43",
+        weight: 2,
+        dashArray: "6 4",
+        fillColor: "#d96b43",
+        fillOpacity: 0.2,
+      }).addTo(setupDraftLayer);
+    } else if (state.draftPolygonPts.length === 2) {
+      window.L.polyline(state.draftPolygonPts, { color: "#d96b43", weight: 2, dashArray: "6 4" }).addTo(setupDraftLayer);
+    }
+  }
 }
 
 function formatShortPrice(item) {
@@ -2309,56 +2848,8 @@ function buildMapHoverTooltip(item) {
 function renderMapLayers() {
   if (!leafletMap || typeof window.L === "undefined") return;
   listingsLayer.clearLayers();
-  zonesLayer.clearLayers();
-  if (poisLayer) poisLayer.clearLayers();
   mapMarkersByKey = new Map();
-
-  // Dibujar zonas a evitar guardadas (debajo de los pins)
-  for (const c of state.avoidZones.circles) {
-    window.L.circle([c.latitud, c.longitud], {
-      radius: c.radio_m,
-      color: "#be2e3e",
-      weight: 2,
-      fillColor: "#be2e3e",
-      fillOpacity: 0.2,
-    })
-      .bindTooltip(`🚫 ${c.nombre} (${Math.round(c.radio_m)} m)${c.motivo ? ` — ${c.motivo}` : ""}`)
-      .addTo(zonesLayer);
-  }
-
-  for (const p of state.avoidZones.polygons) {
-    if (!p.coordinates_latlon?.length) continue;
-    window.L.polygon(p.coordinates_latlon, {
-      color: "#be2e3e",
-      weight: 2,
-      fillColor: "#be2e3e",
-      fillOpacity: 0.22,
-    })
-      .bindTooltip(`🚫 ${p.nombre}${p.motivo ? ` — ${p.motivo}` : ""}`)
-      .addTo(zonesLayer);
-  }
-
-  // Dibujar Puntos Clave (POIs) guardados con halo de 1 km caminando
-  for (const poi of state.pois) {
-    window.L.circle([poi.latitud, poi.longitud], {
-      radius: 1000,
-      color: "#c98a12",
-      weight: 1.5,
-      dashArray: "5 5",
-      fillColor: "#e5ad31",
-      fillOpacity: 0.06,
-      interactive: false,
-    }).addTo(poisLayer);
-
-    const poiIcon = window.L.divIcon({
-      className: "price-pin-icon",
-      html: `<div class="poi-pin">⭐ ${escapeHtml(poi.nombre)}</div>`,
-      iconSize: null,
-    });
-    window.L.marker([poi.latitud, poi.longitud], { icon: poiIcon, zIndexOffset: 900 })
-      .bindTooltip(`⭐ ${poi.nombre} (${poi.categoria})${poi.notas ? ` — ${poi.notas}` : ""}`)
-      .addTo(poisLayer);
-  }
+  drawAvoidAndPoiLayers(zonesLayer, poisLayer);
 
   // Dibujar pins Opción B (etiqueta con precio + color de nivel) sincronizados con filtros activos
   for (const item of state.lastFilteredItems) {
@@ -2423,14 +2914,6 @@ function renderMapLayers() {
     });
     marker.on("click", (ev) => {
       window.L.DomEvent.stopPropagation(ev);
-      if (state.mapMode === "poi") {
-        placeDraftPoi(ev.latlng.lat, ev.latlng.lng);
-        return;
-      }
-      if (state.mapMode === "avoid") {
-        placeDraftPoint(ev.latlng.lat, ev.latlng.lng);
-        return;
-      }
       state.selectedMapKey = item._key;
       marker.closeTooltip();
       renderMapLayers();
@@ -2440,8 +2923,6 @@ function renderMapLayers() {
     marker.addTo(listingsLayer);
     mapMarkersByKey.set(item._key, marker);
   }
-
-  renderDraftOnMap();
 }
 
 function renderMapDetailPanel() {
@@ -2616,56 +3097,6 @@ function renderMapDetailPanel() {
   `;
 }
 
-function renderDraftOnMap() {
-  if (!draftLayer || typeof window.L === "undefined") return;
-  draftLayer.clearLayers();
-
-  if (state.mapMode === "poi" && state.draftPoi) {
-    const { lat, lon } = state.draftPoi;
-    const label = els.poiName.value.trim() || "Nuevo punto";
-    const draftIcon = window.L.divIcon({
-      className: "price-pin-icon",
-      html: `<div class="poi-pin is-draft">⭐ ${escapeHtml(label)}</div>`,
-      iconSize: null,
-    });
-    window.L.marker([lat, lon], { icon: draftIcon, zIndexOffset: 950 }).addTo(draftLayer);
-    return;
-  }
-
-  if (state.mapMode !== "avoid") return;
-
-  if (state.geoMode === "circle" && state.draftCircle) {
-    const { lat, lon } = state.draftCircle;
-    const radius = Number(els.geoRadius.value || 400);
-    window.L.circle([lat, lon], {
-      radius,
-      color: "#d96b43",
-      weight: 2,
-      dashArray: "6 4",
-      fillColor: "#d96b43",
-      fillOpacity: 0.22,
-    }).addTo(draftLayer);
-    window.L.circleMarker([lat, lon], { radius: 5, color: "#d96b43", fillColor: "#fff", fillOpacity: 1 }).addTo(draftLayer);
-  }
-
-  if (state.geoMode === "polygon" && state.draftPolygonPts.length > 0) {
-    for (const pt of state.draftPolygonPts) {
-      window.L.circleMarker(pt, { radius: 4, color: "#d96b43", fillColor: "#fff", fillOpacity: 1 }).addTo(draftLayer);
-    }
-    if (state.draftPolygonPts.length >= 3) {
-      window.L.polygon(state.draftPolygonPts, {
-        color: "#d96b43",
-        weight: 2,
-        dashArray: "6 4",
-        fillColor: "#d96b43",
-        fillOpacity: 0.2,
-      }).addTo(draftLayer);
-    } else if (state.draftPolygonPts.length === 2) {
-      window.L.polyline(state.draftPolygonPts, { color: "#d96b43", weight: 2, dashArray: "6 4" }).addTo(draftLayer);
-    }
-  }
-}
-
 function updatePolyCount() {
   els.geoPolyCount.textContent = `Puntos marcados: ${state.draftPolygonPts.length} (mínimo 3 clics en el mapa)`;
 }
@@ -2793,12 +3224,16 @@ async function loadPois() {
   try {
     const res = await fetch("/api/geo/poi");
     if (!res.ok) return;
+    const contentType = res.headers.get("content-type") || "";
+    if (!contentType.includes("application/json")) return;
     const data = await res.json();
     state.pois = data.points || [];
     if (els.mapPoiCount) els.mapPoiCount.textContent = formatInt(state.pois.length);
     if (els.poiSavedCount) els.poiSavedCount.textContent = formatInt(state.pois.length);
+    updateGeoBadges();
     renderPoisList();
     renderMapLayers();
+    renderSetupMapLayers();
   } catch {
     // Mantiene la app operativa si el servidor aún no fue reiniciado.
   }
@@ -2858,390 +3293,6 @@ async function handleSavePoi(event) {
   } catch (err) {
     els.poiStatus.textContent = err.message;
     els.poiStatus.className = "status-line error";
-  }
-}
-
-/* FILTER PRESETS (PERFILES DE FILTROS) */
-function loadLocalPresets() {
-  try {
-    const raw = localStorage.getItem(PRESETS_STORAGE_KEY);
-    if (raw === null) return [DEFAULT_SEED_PRESET];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
-  } catch {
-    return [DEFAULT_SEED_PRESET];
-  }
-}
-
-function saveLocalPresets(presets) {
-  try {
-    localStorage.setItem(PRESETS_STORAGE_KEY, JSON.stringify(presets));
-  } catch {
-    // Ignore storage quota errors.
-  }
-}
-
-async function loadFilterPresets() {
-  let loaded = null;
-  try {
-    const res = await fetch("/api/filter-presets");
-    const contentType = res.headers.get("content-type") || "";
-    if (res.ok && contentType.includes("application/json")) {
-      const data = await res.json();
-      if (Array.isArray(data.presets)) {
-        loaded = data.presets;
-      }
-    }
-  } catch {
-    // Fallback a localStorage si el servidor aún no fue reiniciado.
-  }
-  state.filterPresets = loaded !== null ? loaded : loadLocalPresets();
-  saveLocalPresets(state.filterPresets);
-  renderFilterPresetsList();
-}
-
-function renderFilterPresetsList() {
-  if (!els.filterPresetsList) return;
-  if (!state.filterPresets.length) {
-    els.filterPresetsList.innerHTML = `<span class="muted" style="font-size:12.5px">Ninguno guardado todavía</span>`;
-    return;
-  }
-  els.filterPresetsList.innerHTML = state.filterPresets
-    .map((p) => {
-      const isActive = state.activePresetName === p.name;
-      const star = p.is_default ? "⭐ " : "";
-      return `
-        <span class="preset-pill ${isActive ? "active" : ""}">
-          <button type="button" class="preset-apply-btn" data-preset-apply="${escapeHtml(p.name)}"
-                  title="${p.is_default ? "Perfil predeterminado (se aplica al abrir)" : "Aplicar perfil de filtros"}">
-            ${star}${escapeHtml(p.name)}
-          </button>
-          <button type="button" class="preset-del-btn" data-preset-del="${escapeHtml(p.name)}" title="Eliminar perfil">✕</button>
-        </span>
-      `;
-    })
-    .join("");
-}
-
-function snapshotCurrentFilters(name, isDefault) {
-  const ef = state.extraFilters;
-  return {
-    name,
-    is_default: Boolean(isDefault),
-    activePrefs: Array.from(state.activePrefs),
-    filters: {
-      tier: state.tier,
-      source: state.source,
-      neighborhood: state.neighborhood,
-      propertyType: state.propertyType,
-      bedrooms: state.bedrooms,
-      currency: state.currency,
-      maxPrice: state.maxPrice,
-      q: state.q,
-      sort: state.sort,
-      dedupe: state.dedupe,
-      hideAvoid: state.hideAvoid,
-    },
-    extraFilters: {
-      ...ef,
-      guarantees: Array.from(ef.guarantees),
-      amenities: Array.from(ef.amenities),
-    },
-  };
-}
-
-function applyFilterPreset(preset, { reload = true } = {}) {
-  const prefs = Array.isArray(preset.activePrefs) ? preset.activePrefs : [];
-  state.activePrefs = new Set(prefs);
-  for (const btn of els.prefChips.querySelectorAll(".pref-chip")) {
-    btn.classList.toggle("active", state.activePrefs.has(btn.dataset.pref));
-  }
-
-  const f = preset.filters || {};
-  state.tier = f.tier ?? "";
-  state.source = f.source ?? "";
-  state.neighborhood = f.neighborhood ?? "";
-  state.propertyType = f.propertyType ?? "";
-  state.bedrooms = f.bedrooms ?? "";
-  state.currency = f.currency ?? "";
-  state.maxPrice = f.maxPrice ?? "";
-  state.q = f.q ?? "";
-  state.sort = f.sort || "match";
-  state.dedupe = f.dedupe !== undefined ? Boolean(f.dedupe) : true;
-  state.hideAvoid = f.hideAvoid !== undefined ? Boolean(f.hideAvoid) : true;
-  state.page = 1;
-
-  els.filterQ.value = state.q;
-  els.filterSource.value = state.source;
-  els.filterNeighborhood.value = state.neighborhood;
-  els.filterType.value = state.propertyType;
-  els.filterBedrooms.value = state.bedrooms;
-  els.filterCurrency.value = state.currency;
-  els.filterMaxPrice.value = state.maxPrice;
-  els.filterSort.value = state.sort;
-  els.toggleDedupe.checked = state.dedupe;
-  els.toggleHideAvoid.checked = state.hideAvoid;
-
-  for (const tab of els.tierTabs.querySelectorAll(".tier-btn")) {
-    tab.classList.toggle("active", tab.dataset.tier === state.tier);
-  }
-
-  const rawEf = preset.extraFilters || {};
-  const ef = createEmptyExtraFilters();
-  for (const k of [
-    "minPrice",
-    "maxGc",
-    "minArea",
-    "maxArea",
-    "condition",
-    "disposition",
-    "minYear",
-    "excludeNeigh",
-    "maxPoiM",
-    "minEstado",
-    "minLuz",
-    "minMatch",
-    "minPhotos",
-  ]) {
-    ef[k] = rawEf[k] != null ? String(rawEf[k]) : "";
-  }
-  ef.guarantees = new Set(Array.isArray(rawEf.guarantees) ? rawEf.guarantees : []);
-  ef.amenities = new Set(Array.isArray(rawEf.amenities) ? rawEf.amenities : []);
-  for (const b of ["onlyNew", "onlyPriceDrop", "onlyWithGc", "noAlerts", "onlyWithCoords", "multiPortal"]) {
-    ef[b] = Boolean(rawEf[b]);
-  }
-  state.extraFilters = ef;
-
-  els.efMinPrice.value = ef.minPrice;
-  els.efMaxGc.value = ef.maxGc;
-  els.efMinArea.value = ef.minArea;
-  els.efMaxArea.value = ef.maxArea;
-  els.efCondition.value = ef.condition;
-  els.efDisposition.value = ef.disposition;
-  els.efMinYear.value = ef.minYear;
-  els.efExcludeNeigh.value = ef.excludeNeigh;
-  els.efMaxPoiM.value = ef.maxPoiM;
-  els.efMinEstado.value = ef.minEstado;
-  els.efMinLuz.value = ef.minLuz;
-  els.efMinMatch.value = ef.minMatch;
-  els.efMinPhotos.value = ef.minPhotos;
-  els.efOnlyNew.checked = ef.onlyNew;
-  els.efOnlyPriceDrop.checked = ef.onlyPriceDrop;
-  els.efOnlyWithGc.checked = ef.onlyWithGc;
-  els.efNoAlerts.checked = ef.noAlerts;
-  els.efOnlyWithCoords.checked = ef.onlyWithCoords;
-  els.efMultiPortal.checked = ef.multiPortal;
-
-  for (const btn of els.efGuarantees.querySelectorAll("button[data-guarantee]")) {
-    btn.classList.toggle("active", ef.guarantees.has(btn.dataset.guarantee));
-  }
-  for (const btn of els.efAmenities.querySelectorAll("button[data-amenity]")) {
-    btn.classList.toggle("active", ef.amenities.has(btn.dataset.amenity));
-  }
-
-  state.activePresetName = preset.name;
-  updateExtraFiltersBadge();
-  renderFilterPresetsList();
-  if (reload) {
-    loadListings();
-  }
-}
-
-async function handleSaveFilterPreset(event) {
-  event.preventDefault();
-  const name = els.presetNameInput.value.trim();
-  if (!name) return;
-  const isDefault = els.presetDefaultCheck.checked;
-  const preset = snapshotCurrentFilters(name, isDefault);
-
-  // Actualizar estado local inmediatamente
-  if (isDefault) {
-    for (const p of state.filterPresets) p.is_default = false;
-  }
-  state.filterPresets = state.filterPresets.filter((p) => p.name.toLowerCase() !== name.toLowerCase());
-  state.filterPresets.push(preset);
-  state.activePresetName = name;
-  saveLocalPresets(state.filterPresets);
-  els.savePresetForm.hidden = true;
-  renderFilterPresetsList();
-
-  // Persistir también en configs/filter_presets.json si el servidor tiene la ruta activa
-  try {
-    const res = await fetch("/api/filter-presets", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(preset),
-    });
-    if (res.ok) {
-      const data = await res.json();
-      if (Array.isArray(data.presets)) {
-        state.filterPresets = data.presets;
-        saveLocalPresets(state.filterPresets);
-        renderFilterPresetsList();
-      }
-    }
-  } catch {
-    // Ya quedó guardado en localStorage.
-  }
-}
-
-async function handlePresetBarClick(event) {
-  const applyBtn = event.target.closest("button[data-preset-apply]");
-  if (applyBtn) {
-    const name = applyBtn.dataset.presetApply;
-    const found = state.filterPresets.find((p) => p.name === name);
-    if (found) applyFilterPreset(found, { reload: true });
-    return;
-  }
-
-  const delBtn = event.target.closest("button[data-preset-del]");
-  if (!delBtn) return;
-  const name = delBtn.dataset.presetDel;
-  state.filterPresets = state.filterPresets.filter((p) => p.name !== name);
-  if (state.activePresetName === name) state.activePresetName = null;
-  saveLocalPresets(state.filterPresets);
-  renderFilterPresetsList();
-
-  try {
-    await fetch("/api/filter-presets/delete", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ name }),
-    });
-  } catch {
-    // Ya fue eliminado de localStorage.
-  }
-}
-
-/* EXPORT SHORTLIST & AI VISUAL REVIEWS */
-function openExportModal(preferredScope = null) {
-  const favs = getSortedPreparedItems().filter((i) => state.votes[i._key] === "fav");
-  const filtered = state.lastFilteredItems || [];
-
-  els.expCountFavs.textContent = formatInt(favs.length);
-  els.expCountFiltered.textContent = formatInt(Math.min(filtered.length, 45));
-
-  const scope = preferredScope || (favs.length > 0 ? "favs" : "filtered");
-  const radio = els.exportModal.querySelector(`input[name="export-scope"][value="${scope}"]`);
-  if (radio) radio.checked = true;
-
-  els.exportStatus.textContent = "";
-  els.exportStatus.className = "status-line";
-  els.exportResultBox.hidden = true;
-  els.aiImportStatus.textContent = "";
-  els.aiImportStatus.className = "status-line";
-  els.exportModal.classList.add("open");
-}
-
-function closeExportModal() {
-  els.exportModal.classList.remove("open");
-}
-
-async function handleRunExport() {
-  const checked = els.exportModal.querySelector('input[name="export-scope"]:checked');
-  const scope = checked ? checked.value : "favs";
-
-  const items =
-    scope === "favs"
-      ? getSortedPreparedItems().filter((i) => state.votes[i._key] === "fav")
-      : (state.lastFilteredItems || []).slice(0, 45);
-
-  if (!items.length) {
-    els.exportStatus.textContent =
-      scope === "favs"
-        ? "Todavía no marcaste ninguna propiedad como ❤️ Favorita. Podés elegir 'Resultados filtrados actuales'."
-        : "No hay resultados filtrados para exportar.";
-    els.exportStatus.className = "status-line error";
-    return;
-  }
-
-  const downloadPhotos = els.expDownloadPhotos.checked;
-  const maxPhotos = Number(els.expMaxPhotos.value || 5);
-  els.runExportBtn.disabled = true;
-  els.exportResultBox.hidden = true;
-  els.exportStatus.textContent = downloadPhotos
-    ? `Generando paquete y descargando fotos de ${items.length} propiedades...`
-    : `Generando paquete de ${items.length} propiedades...`;
-  els.exportStatus.className = "status-line";
-
-  try {
-    const res = await fetch("/api/export", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        label: scope === "favs" ? "favoritas" : "filtrados",
-        item_keys: items.map((i) => i._key),
-        dedupe: state.dedupe,
-        download_photos: downloadPhotos,
-        max_photos_per_listing: maxPhotos,
-        notes: state.notes,
-      }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "No se pudo generar la exportación.");
-
-    els.exportStatus.textContent = `¡Listo! ${data.listings_count} propiedades y ${data.photos_downloaded} fotos empaquetadas.`;
-    els.exportStatus.className = "status-line ok";
-    els.exportResultBox.innerHTML = `
-      <div><strong>📁 Guardado localmente en:</strong> <code>${escapeHtml(data.folder_path)}</code></div>
-      <div class="header-actions" style="flex-wrap:wrap">
-        <a class="btn-link primary" href="${escapeHtml(data.download_zip_url)}" download>⬇️ Descargar .zip completo (IA + fotos + HTML)</a>
-        <a class="btn-link secondary" href="${escapeHtml(data.open_html_url)}" target="_blank" rel="noreferrer">📄 Abrir comparativo.html</a>
-      </div>
-      <div style="font-size:12px">
-        <strong>Cómo evaluarlo con IA:</strong> 1) Subí la carpeta o <code>.zip</code> junto con <code>prompt_evaluacion.md</code> a Gemini, ChatGPT o Claude.
-        2) Copiá la respuesta de la IA. 3) Pegala en la pestaña <strong>🤖 Importar resultado IA</strong>.
-      </div>
-    `;
-    els.exportResultBox.hidden = false;
-  } catch (err) {
-    els.exportStatus.textContent = err.message;
-    els.exportStatus.className = "status-line error";
-  } finally {
-    els.runExportBtn.disabled = false;
-  }
-}
-
-async function handleImportAiReviews() {
-  const rawText = els.aiImportTextarea.value.trim();
-  if (!rawText) {
-    els.aiImportStatus.textContent = "Pegá primero la respuesta de la IA con el bloque JSON.";
-    els.aiImportStatus.className = "status-line error";
-    return;
-  }
-  els.importAiBtn.disabled = true;
-  try {
-    const res = await fetch("/api/ai-reviews", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ raw_text: rawText }),
-    });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "No se pudo importar la evaluación IA.");
-    els.aiImportStatus.textContent = `¡Importadas ${data.imported} evaluaciones visuales IA! (Total guardadas: ${data.total})`;
-    els.aiImportStatus.className = "status-line ok";
-    els.aiImportTextarea.value = "";
-    await loadListings();
-  } catch (err) {
-    els.aiImportStatus.textContent = err.message;
-    els.aiImportStatus.className = "status-line error";
-  } finally {
-    els.importAiBtn.disabled = false;
-  }
-}
-
-async function handleClearAiReviews() {
-  if (!confirm("¿Seguro que querés borrar todas las evaluaciones visuales IA guardadas?")) return;
-  try {
-    const res = await fetch("/api/ai-reviews/clear", { method: "POST" });
-    const data = await res.json();
-    if (!res.ok) throw new Error(data.error || "No se pudo borrar.");
-    els.aiImportStatus.textContent = "Evaluaciones IA borradas.";
-    els.aiImportStatus.className = "status-line ok";
-    await loadListings();
-  } catch (err) {
-    els.aiImportStatus.textContent = err.message;
-    els.aiImportStatus.className = "status-line error";
   }
 }
 
@@ -3446,6 +3497,7 @@ function applyFilterPreset(preset, { reload = true } = {}) {
   }
 
   state.activePresetName = preset.name;
+  updatePrefsCount();
   updateExtraFiltersBadge();
   renderFilterPresetsList();
   if (reload) {
@@ -3519,44 +3571,33 @@ async function handlePresetBarClick(event) {
   }
 }
 
-/* EXPORT SHORTLIST & AI VISUAL REVIEWS */
-function openExportModal(preferredScope = null) {
-  const favs = getSortedPreparedItems().filter((i) => state.votes[i._key] === "fav");
-  const filtered = state.lastFilteredItems || [];
-
-  els.expCountFavs.textContent = formatInt(favs.length);
-  els.expCountFiltered.textContent = formatInt(Math.min(filtered.length, 45));
-
-  const scope = preferredScope || (favs.length > 0 ? "favs" : "filtered");
-  const radio = els.exportModal.querySelector(`input[name="export-scope"][value="${scope}"]`);
-  if (radio) radio.checked = true;
-
-  els.exportStatus.textContent = "";
-  els.exportStatus.className = "status-line";
-  els.exportResultBox.hidden = true;
-  els.aiImportStatus.textContent = "";
-  els.aiImportStatus.className = "status-line";
-  els.exportModal.classList.add("open");
-}
-
-function closeExportModal() {
-  els.exportModal.classList.remove("open");
-}
-
+/* EXPORT SHORTLIST & AI VISUAL REVIEWS (INLINE EN PASO 4) */
 async function handleRunExport() {
-  const checked = els.exportModal.querySelector('input[name="export-scope"]:checked');
-  const scope = checked ? checked.value : "favs";
+  const checked = els.exportAiPanel.querySelector('input[name="export-scope"]:checked');
+  const scope = checked ? checked.value : "fav_list";
 
+  const allFavs = getSortedPreparedItems().filter((i) => state.votes[i._key] === "fav");
   const items =
-    scope === "favs"
-      ? getSortedPreparedItems().filter((i) => state.votes[i._key] === "fav")
-      : (state.lastFilteredItems || []).slice(0, 45);
+    scope === "fav_list"
+      ? state.activeFavList
+        ? allFavs.filter((i) => getItemFavList(i._key) === state.activeFavList)
+        : allFavs
+      : scope === "favs"
+        ? allFavs
+        : (state.lastFilteredItems || []).slice(0, 45);
+
+  const exportLabel =
+    scope === "fav_list" && state.activeFavList
+      ? `lista_${state.activeFavList}`
+      : scope === "filtered"
+        ? "filtrados"
+        : "favoritas";
 
   if (!items.length) {
     els.exportStatus.textContent =
-      scope === "favs"
-        ? "Todavía no marcaste ninguna propiedad como ❤️ Favorita. Podés elegir 'Resultados filtrados actuales'."
-        : "No hay resultados filtrados para exportar.";
+      scope === "filtered"
+        ? "No hay resultados filtrados para exportar."
+        : "No hay favoritas en esa lista. Marcá alguna o elegí 'Resultados filtrados actuales'.";
     els.exportStatus.className = "status-line error";
     return;
   }
@@ -3575,7 +3616,7 @@ async function handleRunExport() {
       method: "POST",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
-        label: scope === "favs" ? "favoritas" : "filtrados",
+        label: exportLabel,
         item_keys: items.map((i) => i._key),
         dedupe: state.dedupe,
         download_photos: downloadPhotos,

@@ -125,3 +125,27 @@ def delete_search_profile(config_path: Path, name: str) -> bool:
         encoding="utf-8",
     )
     return True
+
+
+def set_search_profile_enabled(config_path: Path, name: str, enabled: bool) -> bool:
+    """Activa o pausa un perfil de búsqueda en `configs/searches.yaml`."""
+    if not config_path.exists():
+        return False
+    raw: dict[str, Any] = yaml.safe_load(config_path.read_text(encoding="utf-8")) or {}
+    searches: list[dict[str, Any]] = list(raw.get("searches") or [])
+    target = name.strip()
+    found = False
+    for item in searches:
+        if str(item.get("name", "")).strip() == target:
+            item["enabled"] = bool(enabled)
+            found = True
+            break
+    if not found:
+        return False
+
+    raw["searches"] = searches
+    config_path.write_text(
+        yaml.safe_dump(raw, sort_keys=False, allow_unicode=True),
+        encoding="utf-8",
+    )
+    return True

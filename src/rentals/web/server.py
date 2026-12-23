@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import parse_qs, unquote, urlparse
 
-from rentals.core.config import delete_search_profile, load_config, save_search_profile
+from rentals.core.config import delete_search_profile, load_config, save_search_profile, set_search_profile_enabled
 from rentals.core.dedup import deduplicate_listings
 from rentals.core.geo import AvoidCircle, AvoidZonesStore, PointOfInterest, PointsOfInterestStore
 from rentals.core.models import SearchFilters, SearchQuery
@@ -108,6 +108,9 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
             return
         if path == "/api/profiles/delete":
             self._handle_delete_profile()
+            return
+        if path == "/api/profiles/toggle":
+            self._handle_toggle_profile()
             return
         if path == "/api/db/clear":
             self._handle_post_clear()
@@ -399,6 +402,22 @@ class RentalsWebHandler(SimpleHTTPRequestHandler):
                 self._send_json(404, {"error": f"No existe el perfil '{name}'."})
                 return
             self._send_json(200, {"ok": True})
+        except Exception as exc:  # noqa: BLE001
+            self._send_json(500, {"error": str(exc)})
+
+    def _handle_toggle_profile(self) -> None:
+        try:
+            body = self._read_json_body()
+            name = str(body.get("name") or "").strip()
+            if not name:
+                self._send_json(400, {"error": "Falta el nombre de la búsqueda."})
+                return
+            enabled = bool(body.get("enabled", True))
+            updated = set_search_profile_enabled(self.context.config_path, name, enabled)
+            if not updated:
+                self._send_json(404, {"error": f"No existe la búsqueda '{name}'."})
+                return
+            self._send_json(200, {"ok": True, "name": name, "enabled": enabled})
         except Exception as exc:  # noqa: BLE001
             self._send_json(500, {"error": str(exc)})
 
